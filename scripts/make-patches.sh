@@ -5,13 +5,14 @@
 #   默认源码根目录: $DOCS_SRC，否则 /d/tmp/aaaupdate/docs
 #
 # 期望的目录布局:
-#   <源码根目录>/vllm-ascend   —— vllm-project/vllm-ascend 的本地克隆
 #   <源码根目录>/recipes       —— vllm-project/recipes 的本地克隆
 #   <源码根目录>/ruff|uv|ty    —— astral-sh/ruff|uv|ty 的本地克隆
 #   <源码根目录>/vllm-omni     —— vllm-project/vllm-omni 的本地克隆
 #   <源码根目录>/litellm-docs  —— BerriAI/litellm-docs 的本地克隆
 #
 # Q-Peppa.github.io（Pi 文档）不需要补丁，因此不在列表里。
+# vllm-ascend 也不在这里：它的离线化全部由 scripts/offline-config.py 与
+# scripts/offline-source.py 按锚点改写，不再维护补丁（见 README）。
 # 只导出已跟踪文件的改动（git diff），未跟踪文件不会进补丁。
 set -euo pipefail
 
@@ -23,7 +24,7 @@ if [ ! -d "$src_root" ]; then
   exit 1
 fi
 
-for name in vllm-ascend recipes ruff uv ty vllm-omni litellm-docs; do
+for name in recipes ruff uv ty vllm-omni litellm-docs; do
   repo="$src_root/$name"
   if [ ! -d "$repo/.git" ]; then
     echo "跳过（不是 git 仓库）: $repo" >&2
@@ -48,13 +49,6 @@ for name in vllm-ascend recipes ruff uv ty vllm-omni litellm-docs; do
   # 不能写进补丁，否则会把构建机的临时结果带给 CI。
   excludes=()
   case "$name" in
-    vllm-ascend)
-      # mkdocs.yml 由 scripts/offline-config.py 按锚点改写，不进补丁：
-      # 否则本地改过的配置会被顺手导进 offline.patch，下次上游一动就冲突。
-      excludes=(
-        ':(exclude)mkdocs.yml'
-      )
-      ;;
     vllm-omni)
       excludes=(
         ':(exclude)docs/user_guide/examples'

@@ -49,7 +49,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PROJECT: vllm-ascend
   PYTHON_VERSION: '3.12'
 
 jobs:
@@ -78,7 +77,7 @@ jobs:
       matrix:
         lang: ${{ fromJSON(needs.plan.outputs.langs) }}
     steps:
-      - name: 检出构建仓库（补丁与脚本）
+      - name: 检出构建仓库（脚本与离线化配置）
         uses: actions/checkout@v4
         with:
           path: build-tools
@@ -92,9 +91,6 @@ jobs:
           fetch-depth: 0
           submodules: false
           persist-credentials: false
-
-      - name: 应用离线化补丁
-        run: bash build-tools/scripts/apply-patches.sh src build-tools/patches/${{ env.PROJECT }}
 
       - name: 安装 Python
         uses: actions/setup-python@v5

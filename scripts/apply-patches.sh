@@ -2,7 +2,8 @@
 # 把 patches/<项目>/*.patch 依次应用到上游源码目录。
 #
 # 用法: apply-patches.sh <源码目录> <补丁目录>
-# 例:   apply-patches.sh src patches/vllm-ascend
+# 例:   apply-patches.sh src patches/ruff
+#       （vllm-ascend 不用补丁，它的离线化在 offline-config.py / offline-source.py 里）
 #
 # 补丁按文件名字典序应用，每一份都按下面的顺序逐级降级，命中即止：
 #

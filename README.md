@@ -3,14 +3,14 @@
 用 GitHub Actions 手动触发构建 **离线文档站点**。覆盖 8 个上游项目：
 vllm-ascend、recipes（vllm-project）、ruff / uv / ty（astral-sh）、Pi 中文文档、
 litellm-docs（BerriAI）、vllm-omni（vllm-project）。
-本仓库只存放「构建编排 + 离线化补丁」，不改动上游。
+本仓库只存放「构建编排 + 离线化改写」，不改动上游。
 
 ## 它是怎么工作的
 
 ```
 GitHub Actions（手动触发）
   ├─ checkout 上游仓库到指定 ref（分支 / tag / commit）
-  ├─ git apply patches/<项目>/offline.patch   ← 你的离线化改动
+  ├─ 离线化：vllm-ascend 走锚点改写脚本；其余项目 git apply patches/<项目>/offline.patch
   ├─ 按项目构建（mkdocs / next export）
   └─ 打包 zip → Artifacts（可选：发布到 Release）
 ```
@@ -63,13 +63,14 @@ vllm-omni 150 分钟，其余 60–120 分钟。实测某个站点明显超过 1
 | `scripts/plan-images.py` / `merge-manifest.py` | 清单解析与 `MANIFEST.tsv` 合并 |
 | `scripts/make-patches.sh` | 从本地仓库重新导出补丁 |
 | `scripts/offline-config.py` | 按锚点改写上游 `mkdocs.yml`（替代该文件上的补丁，见下） |
+| `scripts/offline-source.py` | 按锚点改写 vllm-ascend 的 `main.html` / `index.md` / `rtd_build.sh`（替代这三处的补丁，见下） |
 | `scripts/build-*.sh` | 真正的构建命令，CI 与本地共用 |
 
 补丁内容：
 
 | 补丁 | 改了什么 |
 | --- | --- |
-| `patches/vllm-ascend` | 首页去掉 GitHub star/watch 按钮、preview 横幅指向内网、`rtd_build.sh` 去掉 `--strict`。**`mkdocs.yml` 已不在这里**，改由 `scripts/offline-config.py` 处理（原因见下） |
+| ~~`patches/vllm-ascend`~~ | **已取消**。四处改动全部改为锚点改写（`offline-config.py` + `offline-source.py`），原因见下 |
 | `patches/recipes` | MkDocs 站：关闭 `strict`、去掉 Material 的 GitHub star 请求、移除无人使用的 MathJax；Next 站：`output: 'export'`、logo 从 docs.vllm.ai 下载到 `public/logos`、去掉首页 `meta refresh` 跳转、**侧边栏 props 裁到 5 个字段（产物 1.5 GB → 343 MB）** |
 | `patches/ruff` | 在 `mkdocs.template.yml` 里加 `font: false` + `privacy`/`offline`，去 fathom 统计，去 docs.astral.sh 图标外链，`source.html` 去掉 `api.github.com` 请求 |
 | `patches/uv` | 同 ruff（配置在 `mkdocs.yml`） |
@@ -77,7 +78,7 @@ vllm-omni 150 分钟，其余 60–120 分钟。实测某个站点明显超过 1
 | `patches/litellm-docs` | 去掉 PostHog / GA4 / FeedbackRocket 三个运行时脚本与 Google Fonts `@import` |
 | `patches/vllm-omni` | `font: false` + `privacy`/`offline`，Slack 图标改内联 SVG，MathJax / Mermaid 改本地副本，`site_url` 支持环境变量覆盖 |
 
-### 为什么 vLLM Ascend 的 `mkdocs.yml` 不打补丁
+### 为什么 vLLM Ascend 整个项目都不用补丁
 
 `mkdocs.yml` 是上游最活跃的文件之一：版本号、nav 列表、`markdown_extensions` 每个 release
 都在动。行级补丁承诺「上下文必须精确匹配」，于是每次上游一改，`git apply --3way` 就在
@@ -94,8 +95,19 @@ hunk 上）。冲突时 `git apply` 退出码 1，`apply-patches.sh` 的 `set -e
   `::error title=配置锚点缺失::找不到键 plugins:`，而不是留一堆 `<<<<<<<`
   让后面的 `mkdocs build` 报 YAML 语法错。
 
-`build-vllm-ascend.sh` 在构建前自动调用它（`--site-url` 缺省仍是内网地址）。要再导出一份
-针对某个 tag 的补丁时，记得把 `mkdocs.yml` 的改动继续排除在补丁之外。
+同样的道理随后也适用于另外三个文件，`patches/vllm-ascend/offline.patch` 因此在 2026-12
+被整个删掉——`releases/v0.34.0` 上它已经一条 hunk 都打不上了：
+
+| 文件 | 补丁为什么失效（v0.34.0） | 现在怎么改 |
+| --- | --- | --- |
+| `tools/rtd_build.sh` | 中文分支的 `DOCS_SITE_URL` 从 `.../zh/latest/` 换成 `.../zh-cn/latest/`，而这一行正好是补丁要改的那一行。`patch -F3` 也救不了：fuzz 只放宽**上下文**，不放宽被删改的行 | 正则替换 `export DOCS_SITE_URL=` 整行 + 去掉 `--strict` |
+| `docs/source/index.md` | 按钮上方插入了 `<p><strong>vLLM Ascend Plugin</strong></p>`，且结尾一行 `plugin` 改成大写 `Plugin`，hunk 只能靠 fuzz 1 勉强合上 | 逐行匹配 `class="github-button"`，第一个换成内网按钮，其余删除 |
+| `docs/overrides/main.html` | 顶部新增 issues 浮层与一整段 `<style>`，preview 横幅那一行还在，但下次重排就没这么幸运了 | 替换外链 base，并去掉语言段与版本段，横幅指向站点根 `site_url` |
+
+三处都由 `scripts/offline-source.py` 处理（`build-vllm-ascend.sh` 在构建前调用，`--site-url`
+缺省仍是内网地址）。和 `offline-config.py` 的区别只有一处：**锚点消失时不失败，只输出
+`::warning`**——横幅链接、首页按钮都属于观感问题，不该因为上游重排了一次页面就让整站构建不出来；
+`mkdocs.yml` 那边锚点没了会让站点真的不可用，所以仍然硬失败。
 
 ### 补丁打不上时，`apply-patches.sh` 会怎么处理
 
@@ -409,9 +421,8 @@ bash scripts/load-images.sh --runtime podman --all
 日常流程：先在本地仓库里改到满意，再导出补丁。
 
 ```bash
-# 1. 在本地仓库改动（D:\tmp\aaaupdate\docs 下的 vllm-ascend / recipes / ruff / uv / ty）
+# 1. 在本地仓库改动（D:\tmp\aaaupdate\docs 下的 recipes / ruff / uv / ty / vllm-omni / litellm-docs）
 # 2. 看看改了什么
-git -C /d/tmp/aaaupdate/docs/vllm-ascend diff
 git -C /d/tmp/aaaupdate/docs/ruff diff
 
 # 3. 重新导出补丁（默认读 /d/tmp/aaaupdate/docs）
@@ -423,12 +434,17 @@ DOCS_SRC=/d/somewhere bash scripts/make-patches.sh
 git add patches && git commit -m "update offline patches"
 ```
 
+vllm-ascend 不在这个流程里：它的离线化是 `scripts/offline-config.py`（`mkdocs.yml`）和
+`scripts/offline-source.py`（`main.html` / `index.md` / `rtd_build.sh`）里的代码，
+改需求就直接改脚本，本地跑一遍构建脚本验证即可。
+
 `make-patches.sh` 导出**已跟踪文件**的改动，另外自动把新增的模板与静态资源
 （`overrides/`、`.overrides/`、`public/logos/` 下的新文件）以 intent-to-add 方式纳入补丁，
 所以 `source.html`、logo 这类新文件不用手动 `git add`。其余未跟踪文件（构建产物 zip、lock 等）会被忽略。
 
 上游改动导致补丁打不上时，工作流会在「应用离线化补丁」这步直接失败，
 并在日志里给出 `::error` 提示 —— 此时回到本地 `git pull` 解决冲突后重新导出补丁。
+vllm-ascend 没有这一步（不用补丁），它的离线化脚本锚点丢失时只在摘要里给 `::warning`。
 
 ## 本地复现（不依赖 Actions）
 
@@ -436,9 +452,8 @@ git add patches && git commit -m "update offline patches"
 SRC=/d/tmp/aaaupdate/docs
 OUT=/tmp/docs-out
 
-# vLLM Ascend 中文
+# vLLM Ascend 中文（不用补丁，构建脚本会自己改写配置与源码）
 git clone --depth 1 https://github.com/vllm-project/vllm-ascend.git /tmp/ascend
-bash scripts/apply-patches.sh /tmp/ascend patches/vllm-ascend
 python -m venv /tmp/venv && /tmp/venv/Scripts/pip install -r /tmp/ascend/docs/requirements-docs.txt
 bash scripts/build-vllm-ascend.sh /tmp/ascend "$OUT/ascend-zh" zh
 

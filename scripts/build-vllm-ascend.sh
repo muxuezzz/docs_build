@@ -3,12 +3,14 @@
 #
 # 用法: build-vllm-ascend.sh <源码目录> <输出目录> <zh|en> [站点根地址]
 #
-# 前提: 源码目录已 checkout 上游代码，并已应用 patches/vllm-ascend/offline.patch，
+# 前提: 源码目录已 checkout 上游代码（不需要打补丁），
 #       且当前 Python 环境已装好 docs/requirements-docs.txt。
 #
-# 注意: mkdocs.yml 的离线化**不再**由补丁完成（上游每个 release 都在动这个文件，
-#       行级 hunk 迟早冲突），改由 scripts/offline-config.py 按 key 锚点就地改写：
-#       幂等、不依赖行号/上下文，锚点缺失时明确报错。本脚本会在构建前自动调用它。
+# 注意: 离线化**不再**由补丁完成（上游每个 release 都在改这几个文件，行级 hunk 迟早
+#       冲突，v0.30 能过、v0.32 冲突、v0.34 又冲突）。改由两个脚本按锚点就地改写：
+#         scripts/offline-config.py  -> mkdocs.yml（site_url / offline 插件 / nav 条目）
+#         scripts/offline-source.py  -> main.html 外链、首页 github 按钮、rtd_build.sh
+#       幂等、不依赖行号/上下文，锚点缺失时降级为 ::warning 而不是整站构建失败。
 set -euo pipefail
 
 src=${1:?用法: build-vllm-ascend.sh <源码目录> <输出目录> <zh|en> [站点根地址]}
@@ -73,34 +75,17 @@ python "$script_dir/offline-config.py" mkdocs.yml \
   --site-url "$site_url" \
   --repo-url "$repo_url"
 
-# 站点根地址：mkdocs.yml 的 site_url 走 !ENV [DOCS_SITE_URL, 默认值]，
-# 但 tools/rtd_build.sh 的中文分支会无条件覆盖它。这里把那一行改成可覆盖，
-# 使 CI 输入能同时作用于中英文构建。
-if [ -n "$site_url" ]; then
-  echo "[build] 覆盖站点根地址 -> $site_url"
-  python - "$site_url" <<'PY'
-import pathlib
-import re
-import sys
+# 源码侧的三处离线化（preview 横幅外链、首页 github 按钮、rtd_build.sh 的
+# DOCS_SITE_URL 与 --strict），同样不打补丁，理由见文件头。
+echo "[build] 改写文档源码（main.html / index.md / rtd_build.sh）"
+python "$script_dir/offline-source.py" . \
+  --site-url "$site_url" \
+  --repo-url "$repo_url"
 
-url = sys.argv[1]
-script = pathlib.Path("tools/rtd_build.sh")
-text = script.read_text(encoding="utf-8")
-text, n = re.subn(
-    r'^(\s*export DOCS_SITE_URL=).*$',
-    lambda m: f'{m.group(1)}"{url}"',
-    text,
-    count=1,
-    flags=re.M,
-)
-if n:
-    script.write_text(text, encoding="utf-8")
-    print("  - tools/rtd_build.sh 已更新")
-else:
-    print("  - 未找到 DOCS_SITE_URL 行，跳过（请检查补丁是否已应用）")
-PY
-  export DOCS_SITE_URL="$site_url"
-fi
+# 站点根地址：mkdocs.yml 的 site_url 走 !ENV [DOCS_SITE_URL, 默认值]，
+# 英文构建没有别的覆盖途径，所以这里也 export 一份；中文分支的 rtd_build.sh
+# 已由 offline-source.py 改成同一个值。
+export DOCS_SITE_URL="$site_url"
 
 export DOCS_LANG="$lang"
 export SITE_DIR="$out"

@@ -170,16 +170,13 @@ def rename_list_item(lines, old, new):
     return renamed
 
 
-# 页面在上游被删掉后 nav 里仍指向它，MkDocs 会报 warning（--strict 下直接中止）。
-# 这些条目在部分版本里本来就不存在，所以缺了不算错，按「已不存在」处理。
-NAV_PRUNE = [
-    'tutorials/models/Step-5-Preview.md',
-    'user_guide/configuration/runtime_config.md',
-    'user_guide/feature_guide/runtime_guard.md',
-    'user_guide/feature_guide/encoder_cache_cpu_offload.md',
-]
+# nav 指向「源码树里已不存在的页面」时，MkDocs 只会报 warning（--strict 下直接中止），
+# 该页面也进不了侧边栏。这类页面每个 release 都在变（v0.32 删过、v0.34 又回来了），
+# 写死一张清单迟早把仍然存在的页面从 nav 里误删，所以改成按「文件是否存在」判定。
 
-# 上游改了文件名但 nav 没跟上时，这里做重定向。
+# 上游改了文件名但 nav 没跟上时的重定向。同样要判存在性：
+# 只有「nav 里写的是新名字、但新文件不存在、旧文件还在」才改名，
+# 否则（v0.34 上游把旧文件放回来、nav 也写回旧名字）会把一个真页面换成不存在的路径。
 NAV_RENAME = [
     ('user_guide/feature_guide/kv_cache_pool_ascend_store.md',
      'user_guide/feature_guide/kv_pool.md'),
@@ -188,7 +185,13 @@ NAV_RENAME = [
 DROP_EXTRA_JAVASCRIPT = ['javascripts/table-fullscreen.js']
 
 
-def apply_vllm_ascend(lines, site_url, repo_url):
+def nav_pages(lines):
+    """nav 里所有以 .md 结尾的条目（外部链接与分组标题不算）。"""
+    return {value for value in (item_value(line)[0] for line in lines)
+            if value and value.endswith('.md')}
+
+
+def apply_vllm_ascend(lines, site_url, repo_url, docs_dir):
     report = []
 
     if site_url:
@@ -211,13 +214,27 @@ def apply_vllm_ascend(lines, site_url, repo_url):
         n = remove_list_item(lines, js)
         report.append(f'extra_javascript -= {js} ({n} 处)')
 
-    for page in NAV_PRUNE:
-        n = remove_list_item(lines, page)
-        report.append(f'nav -= {page} ({n} 处)')
-
     for old, new in NAV_RENAME:
+        if new not in nav_pages(lines):
+            continue
+        if (docs_dir / new).exists() or not (docs_dir / old).exists():
+            continue
         n = rename_list_item(lines, old, new)
         report.append(f'nav: {old} -> {new} ({n} 处)')
+
+    # 最后清理「nav 里有、源码里没有」的条目：上游删页不删 nav 时，
+    # --strict 会因此中止构建，侧边栏也会多出一个死链。
+    # 拿不到文档目录时跳过 —— 否则会把整份 nav 当成「全部不存在」删干净。
+    if not docs_dir.is_dir():
+        report.append(f'跳过 nav 清理：{docs_dir} 不存在')
+        return report
+    missing = [page for page in sorted(nav_pages(lines))
+               if not (docs_dir / page).exists()]
+    for page in missing:
+        remove_list_item(lines, page)
+    if missing:
+        report.append(f'nav -= {len(missing)} 个已不存在的页面: '
+                      + ', '.join(missing))
     return report
 
 
@@ -230,15 +247,21 @@ def main():
     ap.add_argument('--profile', default='vllm-ascend', choices=sorted(PROFILES))
     ap.add_argument('--site-url', default='')
     ap.add_argument('--repo-url', default='')
+    ap.add_argument('--docs-dir', default='',
+                    help='nav 条目所在的文档目录（默认 mkdocs.yml 同级的 docs/source）')
     ap.add_argument('--check', action='store_true', help='只校验锚点，不写文件')
     args = ap.parse_args()
 
     path = pathlib.Path(args.config)
     text = path.read_text(encoding='utf-8')
     lines = text.splitlines()
+    if args.docs_dir:
+        docs_dir = pathlib.Path(args.docs_dir)
+    else:
+        docs_dir = path.parent / 'docs' / 'source'
 
     try:
-        report = PROFILES[args.profile](lines, args.site_url, args.repo_url)
+        report = PROFILES[args.profile](lines, args.site_url, args.repo_url, docs_dir)
     except AnchorError as exc:
         sys.stderr.write(f'::error title=配置锚点缺失::{exc}（{path}）\n')
         return 1
@@ -253,7 +276,9 @@ def main():
     if not changed:
         print('无需改动（已是离线态）')
         return 0
-    path.write_text(new_text, encoding='utf-8')
+    # newline='\n'：Windows 上文本模式默认写 CRLF，会把上游的 LF 配置改成 CRLF
+    with open(path, 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write(new_text)
     print(f'已改写 {path}')
     return 0
 
