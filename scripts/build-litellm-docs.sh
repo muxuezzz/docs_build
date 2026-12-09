@@ -65,6 +65,9 @@ if [ "$lang" = zh ] || [ "$lang" = "zh-CN" ]; then
     echo "::error title=缺少汉化词库::lang=zh 时第 4 个参数要指向 litellm-zh 检出目录（含 translations/）" >&2
     exit 1
   fi
+  # 必须转成绝对路径：脚本下面会 cd 进源码目录，CI 传进来的 zh-layer 是相对路径，
+  # 到时候 python 再按相对路径找词库就是 FileNotFoundError。
+  zh_dir=$(cd "$zh_dir" && pwd)
   # zh-CN.json 是 litellm-zh 的界面词库，docs-zh.json 是文档站词库，后者优先覆盖前者。
   for dict in "$zh_dir/translations/zh-CN.json" "$zh_dir/translations/docs-zh.json"; do
     [ -f "$dict" ] && zh_dicts+=(--dict "$(native_path "$dict")")

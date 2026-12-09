@@ -47,6 +47,8 @@ def load_dict(paths):
     """多个词库按顺序合并，后面的覆盖前面的。"""
     table = {}
     for path in paths:
+        if not Path(path).is_file():
+            raise SystemExit(f"词库文件不存在：{path}")
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("strings"), dict):
             data = data["strings"]
