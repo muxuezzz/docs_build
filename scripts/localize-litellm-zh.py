@@ -38,8 +38,9 @@ ATTR_RE = re.compile(r"([\w:.-]+)(\s*=\s*)(\"([^\"]*)\"|'([^']*)')")
 TAG_NAME_RE = re.compile(r"^</?\s*([a-zA-Z][\w:-]*)")
 HTML_LANG_RE = re.compile(r"(<html\b[^>]*?)\slang\s*=\s*(\"[^\"]*\"|'[^']*')", re.I)
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?:])\s+")
-
-META_DESCRIPTION_RE = re.compile(r"<meta\b[^>]*>", re.I)
+# 只有符号/单个字母/纯数字的文本节点（图标、快捷键提示、分页序号）不值得统计，
+# 否则报告的 top_misses 会被 "A"、"."、"\u200b" 这类噪声占满。
+WORDS_RE = re.compile(r"[A-Za-z]{2}")
 
 
 def load_dict(paths):
@@ -124,7 +125,7 @@ def localize_file(path, table, stats, lang, misses):
     def take_text(segment):
         """翻译一段文本节点；空白和缩进原样保留。"""
         core = segment.strip()
-        if not core:
+        if not core or not WORDS_RE.search(core):
             return segment
         stats["text_nodes"] += 1
         translated = lookup(table, core)
