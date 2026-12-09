@@ -8,9 +8,20 @@ name: 离线文档 · LiteLLM
 #   - GA4（preset 的 gtag）
 #   - feedbackrocket.io 的 SDK（config.scripts）
 # 另外 src/css/custom.css 里两条 Google Fonts @import 也删掉，改走系统字体栈。
+#
+# 语言：lang=zh（默认）时把 muxuezzz/litellm-zh 的 translations/ 词库应用到构建出的
+# HTML 上，只覆盖命中的文案，未命中的保持英文并写进报告；lang=en 即上游英文原文。
+# 译文只存放在 litellm-zh 仓库，本仓库不保存译好的页面副本。
 on:
   workflow_dispatch:
     inputs:
+      lang:
+        description: 文档语言（zh = 应用 litellm-zh 汉化层；en = 上游英文原文）
+        type: choice
+        options:
+          - zh
+          - en
+        default: zh
       ref:
         description: 上游 git ref
         type: string
@@ -21,6 +32,9 @@ on:
         default: false
   workflow_call:
     inputs:
+      lang:
+        type: string
+        default: zh
       ref:
         type: string
         default: main
@@ -32,7 +46,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-litellm-${{ inputs.ref }}
+  group: offline-litellm-${{ inputs.ref }}-${{ inputs.lang }}
   cancel-in-progress: true
 
 env:
@@ -61,6 +75,17 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: 检出汉化词库（litellm-zh）
+        if: inputs.lang == 'zh'
+        uses: actions/checkout@v4
+        with:
+          repository: muxuezzz/litellm-zh
+          ref: main
+          path: zh-layer
+          sparse-checkout: translations
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: 应用离线化补丁
         run: bash build-tools/scripts/apply-patches.sh src build-tools/patches/${{ env.PROJECT }}
 
@@ -72,7 +97,9 @@ jobs:
           cache-dependency-path: src/package-lock.json
 
       - name: 构建站点
-        run: bash build-tools/scripts/build-litellm-docs.sh src "out/${{ env.PROJECT }}"
+        run: |
+          bash build-tools/scripts/build-litellm-docs.sh \
+            src "out/${{ env.PROJECT }}" "${{ inputs.lang }}" zh-layer
 
       - name: 离线体检
         run: python3 build-tools/scripts/audit-offline.py "out/${{ env.PROJECT }}" | head -40
@@ -80,25 +107,39 @@ jobs:
       - name: 打包为 zip
         run: |
           mkdir -p dist
-          (cd "out/${{ env.PROJECT }}" && zip -qr "$GITHUB_WORKSPACE/dist/${{ env.PROJECT }}-offline.zip" .)
+          (cd "out/${{ env.PROJECT }}" && zip -qr "$GITHUB_WORKSPACE/dist/litellm-docs-${{ inputs.lang }}.zip" .)
           ls -lh dist/
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PROJECT }}-offline
-          path: dist/${{ env.PROJECT }}-offline.zip
+          name: litellm-docs-${{ inputs.lang }}
+          path: dist/litellm-docs-${{ inputs.lang }}.zip
           if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: 上传汉化报告
+        if: inputs.lang == 'zh'
+        uses: actions/upload-artifact@v4
+        with:
+          name: litellm-docs-zh-report
+          path: out/${{ env.PROJECT }}-zh-report.json
+          if-no-files-found: warn
           retention-days: 30
           compression-level: 0
 
       - name: 写入构建摘要
         run: |
           {
-            echo "### LiteLLM 离线文档"
+            echo "### LiteLLM 离线文档（${{ inputs.lang }}）"
             echo ''
             echo "- 上游 ref: \`${{ inputs.ref }}\`"
-            echo "- 产物: \`${{ env.PROJECT }}-offline.zip\` ($(du -h "dist/${{ env.PROJECT }}-offline.zip" | cut -f1))"
+            echo "- 产物: \`litellm-docs-${{ inputs.lang }}.zip\` ($(du -h "dist/litellm-docs-${{ inputs.lang }}.zip" | cut -f1))"
+            if [ "${{ inputs.lang }}" = zh ]; then
+              report="out/${{ env.PROJECT }}-zh-report.json"
+              echo "- 汉化词库: $(jq -r .dictionary_entries "$report") 条，命中 $(jq -r .hits "$report") 处，未命中唯一文案 $(jq -r .misses_unique "$report") 条（top_misses 见 litellm-docs-zh-report 产物）"
+            fi
             echo "- 已移除 PostHog / GA4 / FeedbackRocket 与 Google Fonts，需用静态服务器访问"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -124,5 +165,5 @@ jobs:
           tag="litellm-offline-$(date -u +%Y%m%d)-${{ github.run_number }}"
           gh release create "$tag" dist/*.zip \
             --title "LiteLLM 离线文档 $tag" \
-            --notes "手动触发的离线文档构建。上游 ref: \`${{ inputs.ref }}\`。触发人: @${{ github.actor }}"
+            --notes "手动触发的离线文档构建。上游 ref: \`${{ inputs.ref }}\`，语言: ${{ inputs.lang }}。触发人: @${{ github.actor }}"
           echo "已发布: $tag" >> "$GITHUB_STEP_SUMMARY"

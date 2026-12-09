@@ -52,7 +52,7 @@ vllm-omni 150 分钟，其余 60–120 分钟。实测某个站点明显超过 1
 | `.github/workflows/build-recipes.yml` | vLLM Recipes 的两套站点（MkDocs + Next.js） |
 | `.github/workflows/build-astral.yml` | ruff / uv / ty 三个 MkDocs 站点（矩阵并行） |
 | `.github/workflows/build-pi.yml` | Pi 中文文档（rspress，无需补丁） |
-| `.github/workflows/build-litellm.yml` | LiteLLM 文档（Docusaurus 3.8） |
+| `.github/workflows/build-litellm.yml` | LiteLLM 文档（Docusaurus 3.8，中/英） |
 | `.github/workflows/build-vllm-omni.yml` | vLLM-Omni 文档（MkDocs + mkdocstrings） |
 | `.github/workflows/build-all.yml` | 一键构建以上全部 |
 | `.github/workflows/mirror-images.yml` | 独立的镜像中转：crane 拉镜像 → tar → Release |
@@ -65,6 +65,7 @@ vllm-omni 150 分钟，其余 60–120 分钟。实测某个站点明显超过 1
 | `scripts/offline-config.py` | 按锚点改写上游 `mkdocs.yml`（替代该文件上的补丁，见下） |
 | `scripts/offline-source.py` | 按锚点改写 vllm-ascend 的 `main.html` / `index.md` / `rtd_build.sh`（替代这三处的补丁，见下） |
 | `scripts/build-*.sh` | 真正的构建命令，CI 与本地共用 |
+| `scripts/localize-litellm-zh.py` | 把 litellm-zh 的词库套到 LiteLLM 文档站产物上（见下节） |
 
 补丁内容：
 
@@ -227,6 +228,7 @@ gh run watch
 
 | 参数 | 说明 |
 | --- | --- |
+| `lang` | `zh`（默认，套用 litellm-zh 的汉化词库）/ `en`（上游英文原文，等同改动前的行为） |
 | `ref` | 默认 `main` |
 | `publish_release` | 同上 |
 
@@ -247,7 +249,7 @@ gh run watch
 | `recipes-next-offline` | Next.js 静态站点 zip | **~56 MB（解压 343 MB / 20760 文件）** |
 | `ruff-offline` / `uv-offline` / `ty-offline` | MkDocs 站点 zip | ~10–25 MB |
 | `pi-docs-offline` | rspress 静态站点 zip | ~20 MB |
-| `litellm-docs-offline` | Docusaurus 静态站点 zip | ~700 MB（解压 ~730 MB） |
+| `litellm-docs-zh` / `-en` | Docusaurus 静态站点 zip | ~700 MB（解压 ~730 MB） |
 | `vllm-omni-offline` | MkDocs 站点 zip | ~200 MB（解压 207 MB，1855 页） |
 
 ### recipes-next 为什么曾经有 1.5 GB，现在只有 343 MB
@@ -289,6 +291,53 @@ gh run watch
 都不需要在目标机器上装 Node/Python 运行时。
 
 Artifacts 默认保留 30 天；要长期留存就勾 `publish_release`，或把 retention 改大。
+
+## LiteLLM 文档的汉化层
+
+`lang=zh`（默认）时，构建最后一步会把 [litellm-zh](https://github.com/muxuezzz/litellm-zh)
+仓库里的词库套到**渲染后的 HTML** 上；`lang=en` 则完全跳过这一步。
+
+**译文只放在 litellm-zh，不在本仓库。** 本仓库不保存任何译好的 `.md` / `.html` 副本：
+
+| litellm-zh 里的文件 | 用途 |
+| --- | --- |
+| `translations/docs-zh.json` | 文档站词库（导航、侧边栏、页脚、首页、页内控件、正文句子） |
+| `translations/zh-CN.json` | Dashboard 界面词库（上游 `apply.mjs` 用的那份），这里作为补充词库一起加载，同名键以 `docs-zh.json` 为准 |
+
+工作流 checkout 该仓库时用 `sparse-checkout: translations` 只取词库目录，
+`scripts/localize-litellm-zh.py` 再逐页改写文本节点：
+
+- **整段精确命中才替换**，不做模糊匹配、不调机器翻译；没命中的文案保持英文原样。
+  好处是上游改了文案、词库没跟上时只会「退回英文」，不会产出半截中文。
+- 文本节点整段不中时，会尝试按句切分——**每一句**都命中才整段替换，否则整段保留。
+- `<script>` / `<style>` / `<pre>` / `<code>` 里的内容一律不动（命令、代码、API 字段不能翻）。
+  `<script>` 这类标签是直接跳到闭合标签的，不靠正则逐个标签走：脚本里的 `i<n`、
+  `<pre>` 里的示例 HTML 都会被当成标签吃进去，进而把真正的闭合标签一起吞掉。
+- 顺带改的还有 `<html lang>`、`placeholder` / `aria-label` / `alt` / `<title>` /
+  `<meta description>` 这类给人看的属性。
+
+**覆盖范围要说清楚**：目前是「界面 + 侧边栏 + 首页」整体中文，正文按词库逐步补。
+本地实测 1830 个页面、52.7 万个文本节点，词库 239 条命中 13.6 万处（约 26%），
+页面骨架、导航、侧边栏栏目、首页主文案已是中文，长段正文仍多为英文。
+litellm-docs 有 1084 个 Markdown、约 10.7 MB 正文，全量译文不可能一次到位。
+
+**怎么补词库**（就是 litellm-zh 正常的维护流程）：
+
+1. 跑一次 `lang=zh`，下载 `litellm-docs-zh-report` 这个 artifact；
+2. 报告里的 `top_misses` 是**按出现次数排序**的未命中文本，可以直接照着译；
+3. 把译文加进 `translations/docs-zh.json` 的 `strings`（形如 `"英文原文": "中文译文"`），
+   键必须是页面上渲染出来的原文（含 `&`、`—`、`→` 等字符，换行折叠成空格）；
+4. 重新构建即可，命中数会打在构建摘要里。
+
+`docs-zh.json` 的初始内容是 Docusaurus 官方 zh-Hans 界面词条（MIT，
+`@docusaurus/theme-translations`）加上本站导航/页脚/首页的手译，所以界面文案不是机翻腔。
+
+两个已知限制：
+
+- 站内搜索的索引是构建期按英文正文生成的，汉化层只改渲染出的 HTML，搜索仍以英文为准。
+- 一段话里夹着行内 `<code>`（如 “Run `litellm --model gpt-4` now”）会被拆成多个文本节点，
+  这种句子要么整句在词库里逐片段命中，要么保持英文；报告的 `top_misses` 里能看到这类碎片，
+  按需补即可。
 
 ## 镜像中转：crane → tar → Release
 
@@ -466,6 +515,12 @@ bash scripts/build-astral.sh ty /tmp/ty "$OUT/ty"
 git clone https://github.com/Q-Peppa/Q-Peppa.github.io.git /tmp/pi
 (cd /tmp/pi && pnpm install --frozen-lockfile)
 bash scripts/build-pi.sh /tmp/pi "$OUT/pi"
+
+# LiteLLM 文档（中文要带上 litellm-zh 的检出目录；英文就传 en、省略第 4 个参数）
+git clone --depth 1 https://github.com/BerriAI/litellm-docs.git /tmp/litellm-docs
+git clone --depth 1 https://github.com/muxuezzz/litellm-zh.git /tmp/litellm-zh
+bash scripts/apply-patches.sh /tmp/litellm-docs patches/litellm-docs
+bash scripts/build-litellm-docs.sh /tmp/litellm-docs "$OUT/litellm-zh" zh /tmp/litellm-zh
 ```
 
 Recipes 的两套站点同理，见 `scripts/build-recipes-*.sh` 顶部注释。

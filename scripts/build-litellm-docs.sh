@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # 构建 LiteLLM 文档站点（Docusaurus 3.8，离线版，输出 build/）。
 #
-# 用法: build-litellm-docs.sh <源码目录> <输出目录>
+# 用法: build-litellm-docs.sh <源码目录> <输出目录> [语言] [litellm-zh 目录]
+#
+#   <语言>          zh（默认取 litellm-zh 的词库汉化）或 en（上游英文原文）
+#   <litellm-zh>    lang=zh 时必填：litellm-zh 仓库的检出目录，读其中的 translations/
 #
 # 前提: 已 checkout 上游代码并应用 patches/litellm-docs/offline.patch，
 #       Node >= 22.18（见 package.json engines）。
@@ -26,8 +29,10 @@ case "$self_path" in
     ;;
 esac
 
-src=${1:?用法: build-litellm-docs.sh <源码目录> <输出目录>}
-out=${2:?用法: build-litellm-docs.sh <源码目录> <输出目录>}
+src=${1:?用法: build-litellm-docs.sh <源码目录> <输出目录> [语言] [litellm-zh 目录]}
+out=${2:?用法: build-litellm-docs.sh <源码目录> <输出目录> [语言] [litellm-zh 目录]}
+lang=${3:-en}
+zh_dir=${4:-}
 
 src=$(cd "$src" && pwd)
 mkdir -p "$out"
@@ -52,6 +57,23 @@ command -v "$py" >/dev/null 2>&1 || py=python
 native_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
 }
+
+# 汉化层同理提前确认：译文只存在于 litellm-zh 的 translations/，本仓库不存译好的页面副本。
+zh_dicts=()
+if [ "$lang" = zh ] || [ "$lang" = "zh-CN" ]; then
+  if [ -z "$zh_dir" ] || [ ! -d "$zh_dir/translations" ]; then
+    echo "::error title=缺少汉化词库::lang=zh 时第 4 个参数要指向 litellm-zh 检出目录（含 translations/）" >&2
+    exit 1
+  fi
+  # zh-CN.json 是 litellm-zh 的界面词库，docs-zh.json 是文档站词库，后者优先覆盖前者。
+  for dict in "$zh_dir/translations/zh-CN.json" "$zh_dir/translations/docs-zh.json"; do
+    [ -f "$dict" ] && zh_dicts+=(--dict "$(native_path "$dict")")
+  done
+  if [ ${#zh_dicts[@]} -eq 0 ]; then
+    echo "::error title=缺少汉化词库::${zh_dir}/translations 下没有 zh-CN.json 或 docs-zh.json" >&2
+    exit 1
+  fi
+fi
 
 cd "$src"
 
@@ -83,5 +105,14 @@ cp -a "$src/build/." "$out/"
 echo "[build] 本地化外链资源"
 "$py" "$(native_path "$localize")" "$(native_path "$out")" \
   --prefix assets/external --jobs 12 || true
+
+# 汉化放在最后：改写的是渲染后的 HTML 文本节点，外链本地化已经改过一轮链接，
+# 顺序反了会把刚换上的本地路径当成正文。报告写在产物目录旁边，不进 zip。
+if [ ${#zh_dicts[@]} -gt 0 ]; then
+  echo "[build] 应用 litellm-zh 汉化层"
+  "$py" "$(native_path "$script_dir/localize-litellm-zh.py")" "$(native_path "$out")" \
+    "${zh_dicts[@]}" --lang zh-CN --report "$(native_path "${out}-zh-report.json")" \
+    --min-hits "${ZH_MIN_HITS:-100}"
+fi
 
 echo "[build] 完成，文件数: $(find "$out" -type f | wc -l)，体积: $(du -sh "$out" | cut -f1)"
