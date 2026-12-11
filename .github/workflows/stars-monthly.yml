@@ -47,7 +47,7 @@ jobs:
         id: prep
         run: |
           set -euo pipefail
-          count=$(python -c "import csv; print(sum(1 for _ in csv.reader(open('muxuezzz-stars.csv', newline='', encoding='utf-8'))))")
+          count=$(python -c "import csv; print(sum(1 for _ in csv.reader(open('muxuezzz-stars.csv', newline='', encoding='utf-8-sig'))))")
           if [ "$count" -lt 1 ]; then
             echo "::error title=CSV 无有效行::解析到 0 条记录"
             exit 1
@@ -68,7 +68,7 @@ jobs:
           title="muxuezzz GitHub Stars（每月更新）"
           notes=$(cat <<EOF
           当前共 ${COUNT} 个 starred 仓库。
-          字段为仓库 URL 与描述，由 GitHub REST API 导出。
+          字段为仓库 URL、描述、所属 GitHub Lists（分号分隔），由 GitHub REST API 与 GraphQL 导出。
           最近更新于 $(date -u +%Y-%m-%dT%H:%M:%SZ)，来源 run：https://github.com/${GH_REPO}/actions/runs/${RUN_ID}
           EOF
           )
