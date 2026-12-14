@@ -3,6 +3,7 @@
 import csv
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -14,6 +15,14 @@ from urllib3 import Retry
 
 
 GROUP_SEPARATOR = "; "
+UNGROUPED = "未分组"
+FILE_PREFIX = "muxuezzz-stars-"
+INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+RESERVED_FILENAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 LISTS_QUERY = """
 query($login: String!, $first: Int!, $after: String) {
@@ -127,6 +136,40 @@ def fetch_user_lists(login, token):
     return groups
 
 
+def repo_extras(repo):
+    """Extra columns already present in the REST response; no extra API calls."""
+    license_obj = getattr(repo, "license", None)
+    license_id = getattr(license_obj, "spdx_id", "") if license_obj else ""
+    return (
+        repo.stargazers_count,
+        repo.language or "",
+        license_id or "",
+        "yes" if repo.archived else "no",
+    )
+
+
+def safe_filename(group, used):
+    """Build a unique, filesystem-safe filename stem for a group name."""
+    stem = INVALID_FILENAME_CHARS.sub("_", group)
+    stem = re.sub(r"\s+", "_", stem).strip(" .") or "unnamed"
+    if stem.upper() in RESERVED_FILENAMES:
+        stem = "_" + stem
+    stem = stem[:80]
+    candidate = f"{FILE_PREFIX}{stem}.csv"
+    suffix = 2
+    while candidate in used:
+        candidate = f"{FILE_PREFIX}{stem}_{suffix}.csv"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def write_csv(path, rows):
+    """Write a UTF-8 CSV with BOM so Windows Excel detects Chinese correctly."""
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(rows)
+
+
 def parse_args():
     parser = ArgumentParser(description="export a GitHub user's starred repositories to CSV")
     parser.add_argument("--user")
@@ -134,6 +177,10 @@ def parse_args():
         "--auth-token",
         default=os.environ.get("GITHUB_TOKEN"),
         help="GitHub token (defaults to $GITHUB_TOKEN)",
+    )
+    parser.add_argument(
+        "--split-dir",
+        help="also write one CSV per GitHub List (and one for ungrouped repos) into this directory",
     )
     return parser.parse_args()
 
@@ -167,16 +214,34 @@ def main():
         print("No token: the group column will be empty.", file=sys.stderr)
         groups = {}
 
+    base_rows = [
+        (repo.html_url, repo.description or "", *repo_extras(repo))
+        for repo in repos
+    ]
+    repo_groups = [groups.get(repo.full_name, []) for repo in repos]
+    group_columns = [GROUP_SEPARATOR.join(memberships) for memberships in repo_groups]
+
+    if args.split_dir:
+        os.makedirs(args.split_dir, exist_ok=True)
+        used_names = set()
+        filenames = {}
+        for name in sorted({g for memberships in repo_groups for g in memberships} | {UNGROUPED}):
+            filenames[name] = safe_filename(name, used_names)
+        split_rows = {name: [] for name in filenames}
+        for base_row, memberships in zip(base_rows, repo_groups):
+            for name in memberships or [UNGROUPED]:
+                split_rows[name].append(base_row)
+        for name, rows in split_rows.items():
+            path = os.path.join(args.split_dir, filenames[name])
+            write_csv(path, rows)
+            print(f"wrote {path} ({len(rows)} rows)", file=sys.stderr)
+
     sys.stdout.reconfigure(encoding="utf-8", newline="")
     sys.stdout.write("\ufeff")  # Excel on Windows needs the BOM to detect UTF-8
     writer = csv.writer(sys.stdout)
     writer.writerows(
-        (
-            repo.html_url,
-            repo.description,
-            GROUP_SEPARATOR.join(groups.get(repo.full_name, [])),
-        )
-        for repo in repos
+        (base_row[0], base_row[1], column, *base_row[2:])
+        for base_row, column in zip(base_rows, group_columns)
     )
 
 

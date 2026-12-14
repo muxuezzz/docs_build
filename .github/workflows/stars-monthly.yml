@@ -32,28 +32,42 @@ jobs:
       - name: 安装依赖
         run: python -m pip install --disable-pip-version-check "PyGithub==1.59.1" "urllib3==2.8.0"
 
-      - name: 导出 star 列表
+      - name: 导出 star 列表与分组文件
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python scripts/export-user-stars.py --user muxuezzz > muxuezzz-stars.csv
+          python scripts/export-user-stars.py --user muxuezzz --split-dir . > muxuezzz-stars.csv
           if [ ! -s muxuezzz-stars.csv ]; then
             echo "::error title=导出为空::muxuezzz-stars.csv 没有内容"
             exit 1
           fi
 
-      - name: 校验 CSV
+      - name: 校验 CSV 并准备附件清单
         id: prep
         run: |
           set -euo pipefail
-          count=$(python -c "import csv; print(sum(1 for _ in csv.reader(open('muxuezzz-stars.csv', newline='', encoding='utf-8-sig'))))")
+          main=muxuezzz-stars.csv
+          count=$(python -c "import csv; print(sum(1 for _ in csv.reader(open('${main}', newline='', encoding='utf-8-sig'))))")
           if [ "$count" -lt 1 ]; then
             echo "::error title=CSV 无有效行::解析到 0 条记录"
             exit 1
           fi
+          printf '%s\n' "$main" > assets.txt
+          split_count=0
+          for f in muxuezzz-stars-*.csv; do
+            [ -e "$f" ] || continue
+            rows=$(python -c "import csv,sys; print(sum(1 for _ in csv.reader(open(sys.argv[1], newline='', encoding='utf-8-sig'))))" "$f")
+            if [ "$rows" -lt 1 ]; then
+              echo "::error title=分组 CSV 为空::${f} 没有有效行"
+              exit 1
+            fi
+            printf '%s\n' "$f" >> assets.txt
+            split_count=$((split_count + 1))
+          done
           echo "count=${count}" >> "$GITHUB_OUTPUT"
-          ls -lh muxuezzz-stars.csv
+          echo "split_count=${split_count}" >> "$GITHUB_OUTPUT"
+          ls -lh muxuezzz-stars*.csv
 
       - name: 创建或更新 Release
         env:
@@ -61,28 +75,46 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           COUNT: ${{ steps.prep.outputs.count }}
+          SPLIT_COUNT: ${{ steps.prep.outputs.split_count }}
         run: |
           set -euo pipefail
           tag="stars-latest"
-          asset="muxuezzz-stars.csv"
           title="muxuezzz GitHub Stars（每月更新）"
+          mapfile -t assets < assets.txt
           notes=$(cat <<EOF
-          当前共 ${COUNT} 个 starred 仓库。
-          字段为仓库 URL、描述、所属 GitHub Lists（分号分隔），由 GitHub REST API 与 GraphQL 导出。
+          当前共 ${COUNT} 个 starred 仓库，另附 ${SPLIT_COUNT} 个分组 CSV。
+          主 CSV 字段：仓库 URL、描述、所属 GitHub Lists（分号分隔）、star 数、主语言、许可证、是否归档。
+          分组 CSV 字段：仓库 URL、描述、star 数、主语言、许可证、是否归档；文件名 muxuezzz-stars-<组名>.csv，另含未分组文件。
           最近更新于 $(date -u +%Y-%m-%dT%H:%M:%SZ)，来源 run：https://github.com/${GH_REPO}/actions/runs/${RUN_ID}
           EOF
           )
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$asset" --clobber
+            gh release upload "$tag" "${assets[@]}" --clobber
+            # 清理上个月留下、这个月已不存在的分组附件
+            current=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            for old in $current; do
+              keep=false
+              for keepname in "${assets[@]}"; do
+                if [ "$old" = "$keepname" ]; then
+                  keep=true
+                  break
+                fi
+              done
+              if [ "$keep" = false ]; then
+                echo "删除旧附件: $old"
+                gh release delete-asset "$tag" "$old" --yes
+              fi
+            done
             gh release edit "$tag" --title "$title" --notes "$notes"
             action="更新"
           else
-            gh release create "$tag" "$asset" --title "$title" --notes "$notes"
+            gh release create "$tag" "${assets[@]}" --title "$title" --notes "$notes"
             action="创建"
           fi
           {
             echo "### 已${action} Release"
             echo ''
             echo "- tag: \`${tag}\`"
-            echo "- 附件: \`${asset}\`（${COUNT} 条，每次运行覆盖）"
+            echo "- 主附件: \`muxuezzz-stars.csv\`（${COUNT} 条）"
+            echo "- 分组附件: ${SPLIT_COUNT} 个"
           } >> "$GITHUB_STEP_SUMMARY"
