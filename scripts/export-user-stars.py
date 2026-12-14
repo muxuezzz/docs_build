@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 
 from argparse import ArgumentParser
+from pathlib import Path
 
 from github import Auth, Github, GithubException, GithubObject
 from urllib3 import Retry
@@ -17,6 +18,7 @@ from urllib3 import Retry
 GROUP_SEPARATOR = "; "
 UNGROUPED = "未分组"
 FILE_PREFIX = "muxuezzz-stars-"
+TRANSLATIONS_FILE = Path(__file__).resolve().with_name("star-descriptions-zh.json")
 INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 RESERVED_FILENAMES = {
     "CON", "PRN", "AUX", "NUL",
@@ -170,6 +172,28 @@ def write_csv(path, rows):
         csv.writer(f).writerows(rows)
 
 
+def load_translations(path):
+    """Load the English→Chinese description dictionary; never fail the export for it."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"Failed to load translations from {path}: {e}", file=sys.stderr)
+        print("Descriptions will be kept in their original language.", file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        print(f"Translations in {path} is not a JSON object; skipping.", file=sys.stderr)
+        return {}
+    return data
+
+
+def translate_description(description, translations):
+    """Return the Chinese description, falling back to the original text."""
+    if not description:
+        return ""
+    return translations.get(description.strip()) or translations.get(description) or description
+
+
 def parse_args():
     parser = ArgumentParser(description="export a GitHub user's starred repositories to CSV")
     parser.add_argument("--user")
@@ -181,6 +205,11 @@ def parse_args():
     parser.add_argument(
         "--split-dir",
         help="also write one CSV per GitHub List (and one for ungrouped repos) into this directory",
+    )
+    parser.add_argument(
+        "--no-translate",
+        action="store_true",
+        help="skip dictionary lookup; the Chinese column then mirrors the original text",
     )
     return parser.parse_args()
 
@@ -214,10 +243,18 @@ def main():
         print("No token: the group column will be empty.", file=sys.stderr)
         groups = {}
 
-    base_rows = [
-        (repo.html_url, repo.description or "", *repo_extras(repo))
-        for repo in repos
-    ]
+    translations = {} if args.no_translate else load_translations(TRANSLATIONS_FILE)
+    base_rows = []
+    for repo in repos:
+        description = repo.description or ""
+        base_rows.append(
+            (
+                repo.html_url,
+                description,
+                translate_description(description, translations),
+                *repo_extras(repo),
+            )
+        )
     repo_groups = [groups.get(repo.full_name, []) for repo in repos]
     group_columns = [GROUP_SEPARATOR.join(memberships) for memberships in repo_groups]
 
@@ -240,7 +277,7 @@ def main():
     sys.stdout.write("\ufeff")  # Excel on Windows needs the BOM to detect UTF-8
     writer = csv.writer(sys.stdout)
     writer.writerows(
-        (base_row[0], base_row[1], column, *base_row[2:])
+        (base_row[0], base_row[1], base_row[2], column, *base_row[3:])
         for base_row, column in zip(base_rows, group_columns)
     )
 

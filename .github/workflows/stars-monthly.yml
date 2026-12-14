@@ -2,6 +2,7 @@ name: 每月导出 GitHub Stars 并发布 Release
 
 # 每月 1 号 00:00 UTC（北京时间 08:00）抓取 muxuezzz 的 star，
 # 生成 CSV 附件并更新同一个 Release；附件名固定，每次运行直接覆盖，CSV 不提交进仓库。
+# 描述默认按 scripts/star-descriptions-zh.json 汉化，新增"描述（中文）"列。
 on:
   schedule:
     - cron: '0 0 1 * *'
@@ -37,6 +38,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          test -f scripts/star-descriptions-zh.json || {
+            echo "::error title=缺少汉化词典::scripts/star-descriptions-zh.json 不存在"
+            exit 1
+          }
           python scripts/export-user-stars.py --user muxuezzz --split-dir . > muxuezzz-stars.csv
           if [ ! -s muxuezzz-stars.csv ]; then
             echo "::error title=导出为空::muxuezzz-stars.csv 没有内容"
@@ -65,8 +70,10 @@ jobs:
             printf '%s\n' "$f" >> assets.txt
             split_count=$((split_count + 1))
           done
+          translated=$(python -c "import csv; rows=list(csv.reader(open('${main}', newline='', encoding='utf-8-sig'))); print(sum(1 for r in rows if len(r) > 2 and r[2] != r[1]))")
           echo "count=${count}" >> "$GITHUB_OUTPUT"
           echo "split_count=${split_count}" >> "$GITHUB_OUTPUT"
+          echo "translated=${translated}" >> "$GITHUB_OUTPUT"
           ls -lh muxuezzz-stars*.csv
 
       - name: 创建或更新 Release
@@ -76,6 +83,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           COUNT: ${{ steps.prep.outputs.count }}
           SPLIT_COUNT: ${{ steps.prep.outputs.split_count }}
+          TRANSLATED: ${{ steps.prep.outputs.translated }}
         run: |
           set -euo pipefail
           tag="stars-latest"
@@ -83,8 +91,9 @@ jobs:
           mapfile -t assets < assets.txt
           notes=$(cat <<EOF
           当前共 ${COUNT} 个 starred 仓库，另附 ${SPLIT_COUNT} 个分组 CSV。
-          主 CSV 字段：仓库 URL、描述、所属 GitHub Lists（分号分隔）、star 数、主语言、许可证、是否归档。
-          分组 CSV 字段：仓库 URL、描述、star 数、主语言、许可证、是否归档；文件名 muxuezzz-stars-<组名>.csv，另含未分组文件。
+          主 CSV 字段：仓库 URL、描述、描述（中文）、所属 GitHub Lists（分号分隔）、star 数、主语言、许可证、是否归档。
+          分组 CSV 字段：仓库 URL、描述、描述（中文）、star 数、主语言、许可证、是否归档；文件名 muxuezzz-stars-<组名>.csv，另含未分组文件。
+          本次有 ${TRANSLATED} 条描述完成汉化，未命中词典的保留原文；词典见 scripts/star-descriptions-zh.json。
           最近更新于 $(date -u +%Y-%m-%dT%H:%M:%SZ)，来源 run：https://github.com/${GH_REPO}/actions/runs/${RUN_ID}
           EOF
           )
@@ -117,4 +126,5 @@ jobs:
             echo "- tag: \`${tag}\`"
             echo "- 主附件: \`muxuezzz-stars.csv\`（${COUNT} 条）"
             echo "- 分组附件: ${SPLIT_COUNT} 个"
+            echo "- 描述已汉化: ${TRANSLATED} 条"
           } >> "$GITHUB_STEP_SUMMARY"
