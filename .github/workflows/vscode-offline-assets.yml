@@ -1,0 +1,162 @@
+name: VS Code 离线安装包
+
+# 手动触发，下载指定版本的 VS Code 安装包 / 服务端包，并发布到 Release。
+# 产物对应截图中的 5 个文件：
+#   VSCodeUserSetup-x64-<version>.exe
+#   vscode-server-linux-x64.tar.gz
+#   vscode-server-linux-arm64.tar.gz
+#   vscode_cli_alpine_x64_cli.tar.gz
+#   vscode_cli_alpine_arm64_cli.tar.gz
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: VS Code 版本（如 1.148.0；默认 latest 表示当前最新稳定版）
+        type: string
+        required: true
+        default: 'latest'
+      tag:
+        description: Release 标签（留空则自动生成 vscode-<版本>）
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vscode-offline-assets
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: 下载并发布 VS Code ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 解析并校验版本号
+        id: resolve
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$VERSION_INPUT" = "latest" ]; then
+            version=$(curl -fsSL --retry 3 'https://update.code.visualstudio.com/api/releases/stable' | jq -r '.[0]')
+          else
+            version="$VERSION_INPUT"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error title=版本号无效::${version} 不是 x.y.z 形式的稳定版号"
+            exit 1
+          fi
+          if ! curl -fsSL --retry 3 'https://update.code.visualstudio.com/api/releases/stable' \
+              | jq -e --arg v "$version" 'index($v) != null' >/dev/null; then
+            echo "::error title=版本不存在::稳定版列表中没有 ${version}"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "目标版本: $version"
+
+      - name: 下载 5 个安装包
+        id: download
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          platforms=(
+            "win32-x64-user|VSCodeUserSetup-x64-${VERSION}.exe"
+            "server-linux-x64|vscode-server-linux-x64.tar.gz"
+            "server-linux-arm64|vscode-server-linux-arm64.tar.gz"
+            "cli-alpine-x64|vscode_cli_alpine_x64_cli.tar.gz"
+            "cli-alpine-arm64|vscode_cli_alpine_arm64_cli.tar.gz"
+          )
+          commit=''
+          for item in "${platforms[@]}"; do
+            platform="${item%%|*}"
+            file="${item#*|}"
+            url="https://update.code.visualstudio.com/${VERSION}/${platform}/stable"
+            echo "下载 ${file} <- ${url}"
+            final_url=$(curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 20 \
+              -o "dist/${file}" -w '%{url_effective}' "$url")
+            if [[ "$final_url" =~ /stable/([0-9a-f]{40})/ ]]; then
+              file_commit="${BASH_REMATCH[1]}"
+            else
+              echo "::error title=无法解析 commit::${url} 的重定向地址中没有 commit: ${final_url}"
+              exit 1
+            fi
+            if [ -z "$commit" ]; then
+              commit="$file_commit"
+            elif [ "$commit" != "$file_commit" ]; then
+              echo "::error title=commit 不一致::${file} 的 commit ${file_commit} 与首个文件 ${commit} 不同"
+              exit 1
+            fi
+            if [ ! -s "dist/${file}" ]; then
+              echo "::error title=文件为空::${file} 下载结果为 0 字节"
+              exit 1
+            fi
+            case "$file" in
+              *.tar.gz) gzip -t "dist/${file}" || { echo "::error title=压缩包损坏::${file}"; exit 1; } ;;
+            esac
+          done
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "所有文件 commit 一致: $commit"
+          ls -lh dist
+
+      - name: 生成 Release 说明
+        id: notes
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          COMMIT: ${{ steps.download.outputs.commit }}
+        run: |
+          set -euo pipefail
+          notes_file="$RUNNER_TEMP/vscode-release-notes.md"
+          {
+            echo "VS Code **${VERSION}** 离线安装包，commit \`${COMMIT}\`。"
+            echo
+            echo '来源：微软官方更新服务器 `update.code.visualstudio.com`。'
+            echo
+            echo '- Windows 安装包：`win32-x64-user`'
+            echo '- Linux x64 服务端：`server-linux-x64`'
+            echo '- Linux arm64 服务端：`server-linux-arm64`'
+            echo '- Alpine/musl x64 CLI：`cli-alpine-x64`'
+            echo '- Alpine/musl arm64 CLI：`cli-alpine-arm64`'
+            echo
+            echo '## SHA256'
+            echo
+            echo '```text'
+            (cd dist && sha256sum *)
+            echo '```'
+          } > "$notes_file"
+          echo "file=$notes_file" >> "$GITHUB_OUTPUT"
+
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_INPUT: ${{ inputs.tag }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          COMMIT: ${{ steps.download.outputs.commit }}
+          NOTES_FILE: ${{ steps.notes.outputs.file }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAG_INPUT" ]; then
+            tag="$TAG_INPUT"
+          else
+            tag="vscode-${VERSION}"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error title=Release 已存在::${tag} 已存在，请换一个 tag，或先删除旧 Release"
+            exit 1
+          fi
+          gh release create "$tag" dist/* \
+            --title "VS Code ${VERSION} 离线安装包" \
+            --notes-file "$NOTES_FILE"
+          {
+            echo "### 已发布 VS Code ${VERSION}"
+            echo
+            echo "- tag: \`${tag}\`"
+            echo "- commit: \`${COMMIT}\`"
+            echo "- 文件: $(find dist -maxdepth 1 -type f | wc -l) 个"
+            echo "- Release: https://github.com/${GH_REPO}/releases/tag/${tag}"
+          } >> "$GITHUB_STEP_SUMMARY"
