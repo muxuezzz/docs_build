@@ -3,6 +3,7 @@ name: 每月导出 GitHub Stars 并发布 Release
 # 每月 1 号 00:00 UTC（北京时间 08:00）抓取 muxuezzz 的 star，
 # 生成 CSV 附件并更新同一个 Release；附件名固定，每次运行直接覆盖，CSV 不提交进仓库。
 # 描述默认按 scripts/star-descriptions-zh.json 汉化，新增"描述（中文）"列。
+# 每个 CSV 同时生成同名 XLSX，列宽按内容自适应、超长自动换行。
 on:
   schedule:
     - cron: '0 0 1 * *'
@@ -31,7 +32,7 @@ jobs:
           python-version: '3.14'
 
       - name: 安装依赖
-        run: python -m pip install --disable-pip-version-check "PyGithub==1.59.1" "urllib3==2.8.0"
+        run: python -m pip install --disable-pip-version-check "PyGithub==1.59.1" "urllib3==2.8.0" "openpyxl==3.1.5"
 
       - name: 导出 star 列表与分组文件
         env:
@@ -47,6 +48,9 @@ jobs:
             echo "::error title=导出为空::muxuezzz-stars.csv 没有内容"
             exit 1
           fi
+
+      - name: 生成宽度自适应的 XLSX
+        run: python scripts/csv-to-xlsx.py muxuezzz-stars.csv muxuezzz-stars-*.csv
 
       - name: 校验 CSV 并准备附件清单
         id: prep
@@ -70,11 +74,23 @@ jobs:
             printf '%s\n' "$f" >> assets.txt
             split_count=$((split_count + 1))
           done
+          xlsx_count=0
+          for f in muxuezzz-stars.csv muxuezzz-stars-*.csv; do
+            [ -e "$f" ] || continue
+            xlsx="${f%.csv}.xlsx"
+            if [ ! -s "$xlsx" ]; then
+              echo "::error title=缺少 XLSX::${xlsx} 不存在或为空"
+              exit 1
+            fi
+            printf '%s\n' "$xlsx" >> assets.txt
+            xlsx_count=$((xlsx_count + 1))
+          done
           translated=$(python -c "import csv; rows=list(csv.reader(open('${main}', newline='', encoding='utf-8-sig'))); print(sum(1 for r in rows if len(r) > 2 and r[2] != r[1]))")
           echo "count=${count}" >> "$GITHUB_OUTPUT"
           echo "split_count=${split_count}" >> "$GITHUB_OUTPUT"
+          echo "xlsx_count=${xlsx_count}" >> "$GITHUB_OUTPUT"
           echo "translated=${translated}" >> "$GITHUB_OUTPUT"
-          ls -lh muxuezzz-stars*.csv
+          ls -lh muxuezzz-stars*.csv muxuezzz-stars*.xlsx
 
       - name: 创建或更新 Release
         env:
@@ -83,6 +99,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           COUNT: ${{ steps.prep.outputs.count }}
           SPLIT_COUNT: ${{ steps.prep.outputs.split_count }}
+          XLSX_COUNT: ${{ steps.prep.outputs.xlsx_count }}
           TRANSLATED: ${{ steps.prep.outputs.translated }}
         run: |
           set -euo pipefail
@@ -93,6 +110,7 @@ jobs:
           当前共 ${COUNT} 个 starred 仓库，另附 ${SPLIT_COUNT} 个分组 CSV。
           主 CSV 字段：仓库 URL、描述、描述（中文）、所属 GitHub Lists（分号分隔）、star 数、主语言、许可证、是否归档。
           分组 CSV 字段：仓库 URL、描述、描述（中文）、star 数、主语言、许可证、是否归档；文件名 muxuezzz-stars-<组名>.csv，另含未分组文件。
+          每个 CSV 均有同名 XLSX 版本（共 ${XLSX_COUNT} 个），打开即列宽自适应、超长自动换行。
           本次有 ${TRANSLATED} 条描述完成汉化，未命中词典的保留原文；词典见 scripts/star-descriptions-zh.json。
           最近更新于 $(date -u +%Y-%m-%dT%H:%M:%SZ)，来源 run：https://github.com/${GH_REPO}/actions/runs/${RUN_ID}
           EOF
@@ -126,5 +144,6 @@ jobs:
             echo "- tag: \`${tag}\`"
             echo "- 主附件: \`muxuezzz-stars.csv\`（${COUNT} 条）"
             echo "- 分组附件: ${SPLIT_COUNT} 个"
+            echo "- 自适应宽度 XLSX: ${XLSX_COUNT} 个"
             echo "- 描述已汉化: ${TRANSLATED} 条"
           } >> "$GITHUB_STEP_SUMMARY"
