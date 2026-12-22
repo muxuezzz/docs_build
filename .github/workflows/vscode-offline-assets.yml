@@ -1,12 +1,13 @@
 name: VS Code 离线安装包
 
 # 手动触发，下载指定版本的 VS Code 安装包 / 服务端包，并发布到 Release。
-# 产物对应截图中的 5 个文件：
+# 产物对应截图中的 5 个文件，外加 commit.txt（单行 40 位 commit，供 Remote-SSH 手动部署）：
 #   VSCodeUserSetup-x64-<version>.exe
 #   vscode-server-linux-x64.tar.gz
 #   vscode-server-linux-arm64.tar.gz
 #   vscode_cli_alpine_x64_cli.tar.gz
 #   vscode_cli_alpine_arm64_cli.tar.gz
+#   commit.txt
 on:
   workflow_dispatch:
     inputs:
@@ -57,7 +58,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "目标版本: $version"
 
-      - name: 下载 5 个安装包
+      - name: 下载 5 个安装包并写入 commit.txt
         id: download
         env:
           VERSION: ${{ steps.resolve.outputs.version }}
@@ -99,6 +100,7 @@ jobs:
               *.tar.gz) gzip -t "dist/${file}" || { echo "::error title=压缩包损坏::${file}"; exit 1; } ;;
             esac
           done
+          printf '%s\n' "$commit" > dist/commit.txt
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "所有文件 commit 一致: $commit"
           ls -lh dist
@@ -121,6 +123,7 @@ jobs:
             echo '- Linux arm64 服务端：`server-linux-arm64`'
             echo '- Alpine/musl x64 CLI：`cli-alpine-x64`'
             echo '- Alpine/musl arm64 CLI：`cli-alpine-arm64`'
+            echo '- `commit.txt`：本版本 40 位 commit（`~/.vscode-server/bin/<commit>/` 目录名）'
             echo
             echo '## SHA256'
             echo
