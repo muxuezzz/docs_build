@@ -16,7 +16,7 @@ from urllib3 import Retry
 
 
 GROUP_SEPARATOR = "; "
-UNGROUPED = "未分组"
+UNGROUPED = "ungrouped"  # ASCII stem: GitHub Release asset names mangle non-ASCII characters
 FILE_PREFIX = "muxuezzz-stars-"
 TRANSLATIONS_FILE = Path(__file__).resolve().with_name("star-descriptions-zh.json")
 INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')

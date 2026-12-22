@@ -109,7 +109,7 @@ jobs:
           notes=$(cat <<EOF
           当前共 ${COUNT} 个 starred 仓库，另附 ${SPLIT_COUNT} 个分组 CSV。
           主 CSV 字段：仓库 URL、描述、描述（中文）、所属 GitHub Lists（分号分隔）、star 数、主语言、许可证、是否归档。
-          分组 CSV 字段：仓库 URL、描述、描述（中文）、star 数、主语言、许可证、是否归档；文件名 muxuezzz-stars-<组名>.csv，另含未分组文件。
+          分组 CSV 字段：仓库 URL、描述、描述（中文）、star 数、主语言、许可证、是否归档；文件名 muxuezzz-stars-<组名>.csv，另含 muxuezzz-stars-ungrouped.csv（未分组）。
           每个 CSV 均有同名 XLSX 版本（共 ${XLSX_COUNT} 个），打开即列宽自适应、超长自动换行。
           本次有 ${TRANSLATED} 条描述完成汉化，未命中词典的保留原文；词典见 scripts/star-descriptions-zh.json。
           最近更新于 $(date -u +%Y-%m-%dT%H:%M:%SZ)，来源 run：https://github.com/${GH_REPO}/actions/runs/${RUN_ID}
