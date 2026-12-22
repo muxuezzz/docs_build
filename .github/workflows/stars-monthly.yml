@@ -117,21 +117,15 @@ jobs:
           )
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "${assets[@]}" --clobber
-            # 清理上个月留下、这个月已不存在的分组附件
-            current=$(gh release view "$tag" --json assets --jq '.assets[].name')
-            for old in $current; do
-              keep=false
-              for keepname in "${assets[@]}"; do
-                if [ "$old" = "$keepname" ]; then
-                  keep=true
-                  break
-                fi
-              done
-              if [ "$keep" = false ]; then
-                echo "删除旧附件: $old"
-                gh release delete-asset "$tag" "$old" --yes
-              fi
-            done
+            # 清理上个月留下、这个月已不存在的附件；API 名称可能 URL 编码，解码后比对
+            gh release view "$tag" --json assets --jq '.assets[].name' > current_assets.txt
+            python scripts/release-assets-diff.py current_assets.txt assets.txt > delete_assets.txt
+            while IFS= read -r old; do
+              [ -n "$old" ] || continue
+              decoded=$(python -c "import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))" "$old")
+              echo "删除旧附件: $decoded"
+              gh release delete-asset "$tag" "$decoded" --yes
+            done < delete_assets.txt
             gh release edit "$tag" --title "$title" --notes "$notes"
             action="更新"
           else
