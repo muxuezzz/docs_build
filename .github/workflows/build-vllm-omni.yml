@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 上游 git ref
+        description: 上游 git ref（留空 = 最新稳定发行版 tag）
         type: string
-        default: main
+        default: ''
       site_url:
         description: 站点根地址（写入 canonical 等元信息）
         type: string
@@ -27,7 +27,7 @@ on:
     inputs:
       ref:
         type: string
-        default: main
+        default: ''
       site_url:
         type: string
         default: http://vllm-omni.internal/
@@ -39,12 +39,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-vllm-omni-${{ inputs.ref }}
-  cancel-in-progress: true
+  group: offline-vllm-omni
+  cancel-in-progress: false
 
 env:
   PROJECT: vllm-omni
   PYTHON_VERSION: '3.12'
+  REF_INPUT: ${{ inputs.ref }}
   # setup.py 里 detect_target_device() 看到这个变量就走 requirements/cpu.txt，
   # 和 Read the Docs 上的行为一致：不装 CUDA 那套库
   READTHEDOCS: '1'
@@ -60,11 +61,24 @@ jobs:
         with:
           path: build-tools
 
+      - name: 解析上游发行版 ref
+        id: resolve
+        run: |
+          set -euo pipefail
+          if [ -n "$REF_INPUT" ]; then
+            ref="$REF_INPUT"
+          else
+            ref="$(python3 build-tools/scripts/ci-release.py release vllm-project/vllm-omni)"
+          fi
+          version="$(python3 build-tools/scripts/ci-release.py version "$ref")"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: 检出上游源码
         uses: actions/checkout@v4
         with:
           repository: vllm-project/vllm-omni
-          ref: ${{ inputs.ref }}
+          ref: ${{ steps.resolve.outputs.ref }}
           path: src
           # git-revision-date-localized 需要每个文件的提交时间，浅克隆会全部缺失
           fetch-depth: 0
@@ -103,27 +117,31 @@ jobs:
         run: python build-tools/scripts/audit-offline.py "out/${{ env.PROJECT }}" | head -40
 
       - name: 打包为 zip
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
         run: |
           mkdir -p dist
-          (cd "out/${{ env.PROJECT }}" && zip -qr "$GITHUB_WORKSPACE/dist/${{ env.PROJECT }}-offline.zip" .)
+          (cd "out/${{ env.PROJECT }}" && zip -qr "$GITHUB_WORKSPACE/dist/${{ env.PROJECT }}-offline-${VERSION}.zip" .)
           ls -lh dist/
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PROJECT }}-offline
-          path: dist/${{ env.PROJECT }}-offline.zip
+          path: dist/*.zip
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
 
       - name: 写入构建摘要
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
         run: |
           {
             echo "### vLLM-Omni 离线文档"
             echo ''
-            echo "- 上游 ref: \`${{ inputs.ref }}\`"
-            echo "- 产物: \`${{ env.PROJECT }}-offline.zip\` ($(du -h "dist/${{ env.PROJECT }}-offline.zip" | cut -f1))"
+            echo "- 上游 ref: \`${{ steps.resolve.outputs.ref }}\`（版本 \`${VERSION}\`）"
+            echo "- 产物: \`${{ env.PROJECT }}-offline-${VERSION}.zip\` ($(du -h "dist/${{ env.PROJECT }}-offline-${VERSION}.zip" | cut -f1))"
             echo "- 已关闭 Google Fonts，启用 offline 插件，MathJax / Mermaid 走本地副本"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -141,13 +159,20 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: 创建 Release
+      - name: 创建或更新固定 Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="vllm-omni-offline-$(date -u +%Y%m%d)-${{ github.run_number }}"
-          gh release create "$tag" dist/*.zip \
-            --title "vLLM-Omni 离线文档 $tag" \
-            --notes "手动触发的离线文档构建。上游 ref: \`${{ inputs.ref }}\`。触发人: @${{ github.actor }}"
-          echo "已发布: $tag" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          tag="vllm-omni-offline"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.zip --clobber
+            action="更新"
+          else
+            gh release create "$tag" dist/*.zip \
+              --title "vLLM-Omni 离线文档" \
+              --notes "每个 CI 固定一个 Release，附件名中的版本对应上游发行版（手动指定 ref 时对应所填 ref）。"
+            action="创建"
+          fi
+          echo "已${action}: $tag（附件: $(ls dist/*.zip | xargs -n1 basename | tr '\n' ' ')）" >> "$GITHUB_STEP_SUMMARY"

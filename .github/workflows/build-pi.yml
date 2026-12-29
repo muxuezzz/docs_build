@@ -1,7 +1,12 @@
 name: 离线文档 · Pi 中文文档
 
 # rspress 站点，本身已是中文且无外部资源依赖，直接构建即可。
+# 定时触发：北京时间每个工作日 09:00（UTC 01:00），读取上游 master 的 docs/news.md
+#           最新 vX.Y.Z 发布记录与 master HEAD；版本或提交有更新才构建，否则跳过。
+# 产物发布到固定 Release pi-docs-offline，附件名带版本（如 pi-docs-offline-v1.11.0.zip）。
 on:
+  schedule:
+    - cron: '0 1 * * 1-5'
   workflow_dispatch:
     inputs:
       ref:
@@ -25,12 +30,51 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-pi-${{ inputs.ref }}
-  cancel-in-progress: true
+  group: offline-pi-${{ inputs.ref || 'schedule' }}
+  cancel-in-progress: false
 
 jobs:
+  plan:
+    name: 解析版本
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.set.outputs.should_build }}
+      ref: ${{ steps.set.outputs.ref }}
+      version: ${{ steps.set.outputs.version }}
+      commit: ${{ steps.set.outputs.commit }}
+      reason: ${{ steps.set.outputs.reason }}
+    steps:
+      - name: 检出构建仓库（版本探测脚本）
+        uses: actions/checkout@v4
+        with:
+          path: build-tools
+
+      - id: set
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            python3 build-tools/scripts/ci-release.py check --project pi-docs
+          else
+            ref="${INPUT_REF:-master}"
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "version=$(python3 build-tools/scripts/ci-release.py version "$ref")" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "reason=手动触发，$ref" >> "$GITHUB_OUTPUT"
+          fi
+          echo "### 版本判定" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- $(grep '^reason=' "$GITHUB_OUTPUT" | cut -d= -f2-)" >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: 构建 Pi 文档
+    needs: plan
+    if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -43,7 +87,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Q-Peppa/Q-Peppa.github.io
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.ref }}
           path: src
           fetch-depth: 1
           persist-credentials: false
@@ -68,34 +112,38 @@ jobs:
         run: bash build-tools/scripts/build-pi.sh src out/pi
 
       - name: 打包为 zip
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           mkdir -p dist
-          (cd out/pi && zip -qr -6 "$GITHUB_WORKSPACE/dist/pi-docs-offline.zip" .)
+          (cd out/pi && zip -qr -6 "$GITHUB_WORKSPACE/dist/pi-docs-offline-${VERSION}.zip" .)
           ls -lh dist/
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: pi-docs-offline
-          path: dist/pi-docs-offline.zip
+          path: dist/*.zip
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
 
       - name: 写入构建摘要
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           {
             echo "### Pi 中文文档"
             echo ''
-            echo "- 上游 ref: \`${{ inputs.ref }}\`"
-            echo "- 产物: \`pi-docs-offline.zip\` ($(du -h dist/pi-docs-offline.zip | cut -f1))"
+            echo "- 上游 ref: \`${{ needs.plan.outputs.ref }}\`（版本 \`${VERSION}\`）"
+            echo "- 产物: \`pi-docs-offline-${VERSION}.zip\` ($(du -h "dist/pi-docs-offline-${VERSION}.zip" | cut -f1))"
             echo "- 解压后用静态服务器打开（rspress 使用根路径资源）"
           } >> "$GITHUB_STEP_SUMMARY"
 
   release:
     name: 发布 Release
-    needs: [build]
-    if: inputs.publish_release
+    needs: [plan, build]
+    if: ${{ needs.plan.outputs.should_build == 'true' && (inputs.publish_release || github.event_name == 'schedule') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -106,13 +154,49 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: 创建 Release
+      - name: 创建或更新固定 Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REF: ${{ needs.plan.outputs.ref }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          tag="pi-docs-offline-$(date -u +%Y%m%d)-${{ github.run_number }}"
-          gh release create "$tag" dist/*.zip \
-            --title "Pi 中文文档离线包 $tag" \
-            --notes "手动触发的离线文档构建。上游 ref: \`${{ inputs.ref }}\`。触发人: @${{ github.actor }}"
-          echo "已发布: $tag" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          tag="pi-docs-offline"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.zip --clobber
+            action="更新"
+          else
+            gh release create "$tag" dist/*.zip \
+              --title "Pi 中文文档离线包" \
+              --notes "每个 CI 固定一个 Release，附件名中的版本对应上游发布版本。最近版本: \`${VERSION}\`（\`${REF}\`）。"
+            action="创建"
+          fi
+          echo "已${action}: $tag（附件: $(ls dist/*.zip | xargs -n1 basename | tr '\n' ' ')）" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 检出构建仓库（记录状态）
+        uses: actions/checkout@v4
+        with:
+          path: build-tools
+
+      - name: 记录已构建版本
+        env:
+          REF: ${{ needs.plan.outputs.ref }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python3 build-tools/scripts/ci-release.py record \
+            --project pi-docs --version "$VERSION" --ref "$REF" --commit "$COMMIT"
+          cd build-tools
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add versions.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "ci: 记录 pi-docs 已构建版本 $VERSION"
+          for i in 1 2 3; do
+            git fetch origin "+refs/heads/$GITHUB_REF_NAME:refs/remotes/origin/$GITHUB_REF_NAME" || continue
+            git rebase "origin/$GITHUB_REF_NAME" || { git rebase --abort || true; continue; }
+            if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then exit 0; fi
+          done
+          echo "::warning title=状态文件推送失败::versions.json 未推送；下次检查会按固定 Release 附件补判"

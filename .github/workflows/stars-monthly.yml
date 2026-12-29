@@ -1,12 +1,14 @@
-name: 每月导出 GitHub Stars 并发布 Release
+name: 每工作日导出 GitHub Stars 并更新 Release
 
-# 每月 1 号 00:00 UTC（北京时间 08:00）抓取 muxuezzz 的 star，
-# 生成 CSV 附件并更新同一个 Release；附件名固定，每次运行直接覆盖，CSV 不提交进仓库。
+# 北京时间每个工作日 09:00（UTC 01:00）抓取 muxuezzz 的 star：
+#   导出 CSV 后与 versions.json 及 stars-latest Release 里的现有附件比对内容摘要，
+#   有变化才生成 XLSX 并更新同一个 Release；无变化直接跳过。
+#   手动触发时强制更新；CSV / XLSX 均不提交进仓库。
 # 描述默认按 scripts/star-descriptions-zh.json 汉化，新增"描述（中文）"列。
 # 每个 CSV 同时生成同名 XLSX，列宽按内容自适应、超长自动换行。
 on:
   schedule:
-    - cron: '0 0 1 * *'
+    - cron: '0 1 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -49,10 +51,27 @@ jobs:
             exit 1
           fi
 
+      - name: 判断数据是否有更新
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          args=(--csv muxuezzz-stars.csv)
+          if [ "$EVENT_NAME" != "schedule" ]; then args+=(--force); fi
+          python3 scripts/ci-release.py check-stars "${args[@]}"
+          echo "### 更新判定" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- $(grep '^reason=' "$GITHUB_OUTPUT" | cut -d= -f2-)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: 生成宽度自适应的 XLSX
+        if: steps.diff.outputs.changed == 'true'
         run: python scripts/csv-to-xlsx.py muxuezzz-stars.csv muxuezzz-stars-*.csv
 
       - name: 校验 CSV 并准备附件清单
+        if: steps.diff.outputs.changed == 'true'
         id: prep
         run: |
           set -euo pipefail
@@ -93,6 +112,7 @@ jobs:
           ls -lh muxuezzz-stars*.csv muxuezzz-stars*.xlsx
 
       - name: 创建或更新 Release
+        if: steps.diff.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -104,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="stars-latest"
-          title="muxuezzz GitHub Stars（每月更新）"
+          title="muxuezzz GitHub Stars（每工作日更新）"
           mapfile -t assets < assets.txt
           notes=$(cat <<EOF
           当前共 ${COUNT} 个 starred 仓库，另附 ${SPLIT_COUNT} 个分组 CSV。
@@ -141,3 +161,23 @@ jobs:
             echo "- 自适应宽度 XLSX: ${XLSX_COUNT} 个"
             echo "- 描述已汉化: ${TRANSLATED} 条"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 记录已导出数据摘要
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          DIGEST: ${{ steps.diff.outputs.digest }}
+          COUNT: ${{ steps.prep.outputs.count }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci-release.py record --project stars --version "$DIGEST" --count "$COUNT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add versions.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "ci: 记录 stars 数据摘要 $DIGEST"
+          for i in 1 2 3; do
+            git fetch origin "+refs/heads/$GITHUB_REF_NAME:refs/remotes/origin/$GITHUB_REF_NAME" || continue
+            git rebase "origin/$GITHUB_REF_NAME" || { git rebase --abort || true; continue; }
+            if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then exit 0; fi
+          done
+          echo "::warning title=状态文件推送失败::versions.json 未推送；下次检查会按 Release 附件补判"

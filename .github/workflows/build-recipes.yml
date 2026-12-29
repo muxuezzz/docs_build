@@ -46,8 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-recipes-${{ inputs.ref }}-${{ inputs.site }}
-  cancel-in-progress: true
+  group: offline-recipes
+  cancel-in-progress: false
 
 env:
   PYTHON_VERSION: "3.13"
@@ -99,9 +99,13 @@ jobs:
             src out/mkdocs "$SITE_URL"
 
       - name: 打包为 zip
+        env:
+          REF: ${{ inputs.ref }}
         run: |
+          set -euo pipefail
+          version="$(python3 build-tools/scripts/ci-release.py version "$REF")"
           mkdir -p dist
-          (cd out/mkdocs && zip -qr "$GITHUB_WORKSPACE/dist/recipes-mkdocs-offline.zip" .)
+          (cd out/mkdocs && zip -qr "$GITHUB_WORKSPACE/dist/recipes-mkdocs-offline-${version}.zip" .)
           ls -lh dist/
 
       - name: 上传产物
@@ -163,9 +167,13 @@ jobs:
             src out/next "$SITE_URL"
 
       - name: 打包为 zip
+        env:
+          REF: ${{ inputs.ref }}
         run: |
+          set -euo pipefail
+          version="$(python3 build-tools/scripts/ci-release.py version "$REF")"
           mkdir -p dist
-          (cd out/next && zip -qr -6 "$GITHUB_WORKSPACE/dist/recipes-next-offline.zip" .)
+          (cd out/next && zip -qr -6 "$GITHUB_WORKSPACE/dist/recipes-next-offline-${version}.zip" .)
           ls -lh dist/
 
       - name: 上传产物
@@ -193,13 +201,20 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: 创建 Release
+      - name: 创建或更新固定 Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="recipes-offline-$(date -u +%Y%m%d)-${{ github.run_number }}"
-          gh release create "$tag" dist/*.zip \
-            --title "vLLM Recipes 离线文档 $tag" \
-            --notes "手动触发的离线文档构建。上游 ref: \`${{ inputs.ref }}\`，站点: ${{ inputs.site }}。触发人: @${{ github.actor }}"
-          echo "已发布: $tag" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          tag="recipes-offline"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.zip --clobber
+            action="更新"
+          else
+            gh release create "$tag" dist/*.zip \
+              --title "vLLM Recipes 离线文档" \
+              --notes "每个 CI 固定一个 Release，附件名中的版本对应上游 ref。最近上游 ref: \`${{ inputs.ref }}\`。"
+            action="创建"
+          fi
+          echo "已${action}: $tag（附件: $(ls dist/*.zip | xargs -n1 basename | tr '\n' ' ')）" >> "$GITHUB_STEP_SUMMARY"

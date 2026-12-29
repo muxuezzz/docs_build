@@ -5,9 +5,9 @@ name: 离线文档 · Astral (ruff / uv / ty)
 #   uv   —— cargo dev 生成 CLI/选项/环境变量参考页（需要 Rust，首次约 10-20 分钟）
 #   ty   —— 参考页已入库，直接构建（无需 Rust，最快）
 #
-# ref 支持按项目单独指定：三个仓库发版节奏不同，想固定某个仓库的 tag
-# （例如 uv 用 0.9.0 而不跟 main）就填对应的 ruff_ref / uv_ref / ty_ref；
-# 留空则回落到公用的 ref。plan job 把「项目 + 各自 ref」拼成矩阵交给 build job。
+# 默认构建各仓库的最新发行 tag（ruff / uv / ty 发版节奏不同），产物名带版本号。
+# ref 留空时用各项目默认 tag；填了 ref 则统一覆盖三个仓库，
+# ruff_ref / uv_ref / ty_ref 可再单独覆盖某一个。plan job 把「项目 + 各自 ref」拼成矩阵交给 build job。
 on:
   workflow_dispatch:
     inputs:
@@ -21,19 +21,19 @@ on:
           - ty
         default: all
       ref:
-        description: 三个仓库的默认 ref（下面留空的项都用它）
+        description: 三个仓库的统一 ref（留空 = 各自取上游最新发行版 tag）
         type: string
-        default: main
+        default: ''
       ruff_ref:
-        description: ruff 专用 ref（留空 = 用上面的默认 ref）
+        description: ruff 专用 ref（留空 = 用上面的 ref，或 ruff 最新发行版）
         type: string
         default: ''
       uv_ref:
-        description: uv 专用 ref（留空 = 用上面的默认 ref）
+        description: uv 专用 ref（留空 = 用上面的 ref，或 uv 最新发行版）
         type: string
         default: ''
       ty_ref:
-        description: ty 专用 ref（留空 = 用上面的默认 ref）
+        description: ty 专用 ref（留空 = 用上面的 ref，或 ty 最新发行版）
         type: string
         default: ''
       publish_release:
@@ -47,7 +47,7 @@ on:
         default: all
       ref:
         type: string
-        default: main
+        default: ''
       ruff_ref:
         type: string
         default: ''
@@ -65,8 +65,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-astral-${{ inputs.project }}
-  cancel-in-progress: true
+  group: offline-astral
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -76,6 +76,11 @@ jobs:
       matrix: ${{ steps.set.outputs.matrix }}
       refs: ${{ steps.set.outputs.refs }}
     steps:
+      - name: 检出构建仓库（版本命名脚本）
+        uses: actions/checkout@v4
+        with:
+          path: build-tools
+
       - id: set
         shell: bash
         env:
@@ -92,7 +97,7 @@ jobs:
             *)          list="ruff uv ty" ;;
           esac
 
-          # 各项目自己的 ref 优先，留空才回落到公用默认值
+          # 各项目自己的 ref 优先；再回落公用 ref；都留空则取该仓库最新发行版 tag
           ref_for() {
             local proj="$1" override="" ref=""
             case "$proj" in
@@ -101,14 +106,18 @@ jobs:
               ty)   override="${TY_REF:-}"   ;;
             esac
             ref="${override:-${DEFAULT_REF:-}}"
-            printf '%s' "${ref:-main}"
+            if [ -z "$ref" ]; then
+              ref="$(python3 build-tools/scripts/ci-release.py release "astral-sh/$proj")"
+            fi
+            printf '%s' "$ref"
           }
 
           matrix='['
           refs=''
           for p in $list; do
             r="$(ref_for "$p")"
-            matrix="$matrix{\"project\":\"$p\",\"ref\":\"$r\"},"
+            v="$(python3 build-tools/scripts/ci-release.py version "$r")"
+            matrix="$matrix{\"project\":\"$p\",\"ref\":\"$r\",\"version\":\"$v\"},"
             refs="$refs $p=$r"
           done
           matrix="${matrix%,}]"
@@ -147,11 +156,11 @@ jobs:
       - name: 应用离线化补丁
         run: bash build-tools/scripts/apply-patches.sh src build-tools/patches/${{ matrix.project }}
 
-      # setup-uv 不发布滚动大版本 tag（v10 / v9 / v8 都不存在，只有 v10.3.3 这类完整版本号），
+      # setup-uv 不发布滚动大版本 tag（v10 / v9 / v8 都不存在，只有 v10.4.2 这类完整版本号），
       # 写成 @v10 会在「解析 action」阶段直接失败：Unable to resolve action ... unable to find version v10。
       # 升级时改这里的完整版本号即可：https://github.com/astral-sh/setup-uv/releases
       - name: 安装 uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.13'
           enable-cache: true
@@ -178,27 +187,31 @@ jobs:
             "${{ matrix.project }}" src "out/${{ matrix.project }}"
 
       - name: 打包为 zip
+        env:
+          VERSION: ${{ matrix.version }}
         run: |
           mkdir -p dist
-          (cd "out/${{ matrix.project }}" && zip -qr "$GITHUB_WORKSPACE/dist/${{ matrix.project }}-offline.zip" .)
+          (cd "out/${{ matrix.project }}" && zip -qr "$GITHUB_WORKSPACE/dist/${{ matrix.project }}-offline-${VERSION}.zip" .)
           ls -lh dist/
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.project }}-offline
-          path: dist/${{ matrix.project }}-offline.zip
+          path: dist/*.zip
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
 
       - name: 写入构建摘要
+        env:
+          VERSION: ${{ matrix.version }}
         run: |
           {
             echo "### ${{ matrix.project }} 离线文档"
             echo ''
-            echo "- 上游 ref: \`${{ matrix.ref }}\`"
-            echo "- 产物: \`${{ matrix.project }}-offline.zip\` ($(du -h "dist/${{ matrix.project }}-offline.zip" | cut -f1))"
+            echo "- 上游 ref: \`${{ matrix.ref }}\`（版本 \`${VERSION}\`）"
+            echo "- 产物: \`${{ matrix.project }}-offline-${VERSION}.zip\` ($(du -h "dist/${{ matrix.project }}-offline-${VERSION}.zip" | cut -f1))"
             echo "- 已关闭 Google Fonts / fathom 统计，外链图片由 privacy 插件本地化"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -216,13 +229,20 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: 创建 Release
+      - name: 创建或更新固定 Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="astral-offline-$(date -u +%Y%m%d)-${{ github.run_number }}"
-          gh release create "$tag" dist/*.zip \
-            --title "Astral 离线文档 $tag" \
-            --notes "手动触发的离线文档构建。上游 ref: \`${{ needs.plan.outputs.refs }}\`。触发人: @${{ github.actor }}"
-          echo "已发布: $tag" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          tag="astral-offline"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.zip --clobber
+            action="更新"
+          else
+            gh release create "$tag" dist/*.zip \
+              --title "Astral 离线文档" \
+              --notes "每个 CI 固定一个 Release，附件名中的版本对应上游 ref。最近上游 ref: \`${{ needs.plan.outputs.refs }}\`。"
+            action="创建"
+          fi
+          echo "已${action}: $tag（附件: $(ls dist/*.zip | xargs -n1 basename | tr '\n' ' ')）" >> "$GITHUB_STEP_SUMMARY"

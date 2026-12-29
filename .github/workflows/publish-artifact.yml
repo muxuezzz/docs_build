@@ -1,0 +1,97 @@
+name: 发布已有产物到 Release
+
+# 用途：构建跑完才发现没勾「发布到 Release」（publish_release 默认 false），
+# 或者想给旧产物补一个 Release 时，不用重跑几十分钟的构建——
+# 直接把指定 run 已上传的 artifact 发成 Release。
+#
+# artifact 名各项目不同，按需填：
+#   vllm-omni-offline / vllm-ascend-docs-zh / vllm-ascend-docs-en
+#   recipes-mkdocs-offline / recipes-next-offline / pi-docs-offline
+#   litellm-offline / ruff-offline / uv-offline / ty-offline
+#
+# 产物保留 30 天（retention-days），过期的 run 下载会失败。
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 构建 run 的 id（产物所在的那次运行，见运行页 URL）
+        type: string
+        required: true
+      artifact:
+        description: artifact 名称
+        type: string
+        required: true
+        default: vllm-omni-offline
+      tag:
+        description: Release 标签（留空则按 artifact 映射到对应的固定 Release）
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: 发布 ${{ inputs.artifact }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write   # gh release create
+      actions: read     # 跨 run 下载 artifact
+    steps:
+      - name: 检出仓库（固定 Release 映射）
+        uses: actions/checkout@v4
+        with:
+          path: build-tools
+
+      - name: 下载指定 run 的产物
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: dist
+
+      - name: 校验产物
+        env:
+          ARTIFACT: ${{ inputs.artifact }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          ls -lh dist
+          # download-artifact 在 artifact 不存在时会直接失败，这里再兜一层，
+          # 因为「名字对但里面没有 zip」也是常见情况
+          if ! ls dist/*.zip >/dev/null 2>&1; then
+            echo "::error title=没有 zip::run ${RUN_ID} 的 ${ARTIFACT} 里没有 .zip 产物"
+            exit 1
+          fi
+
+      - name: 创建或更新固定 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARTIFACT: ${{ inputs.artifact }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAG_INPUT" ]; then
+            tag="$TAG_INPUT"
+          else
+            tag="$(python3 build-tools/scripts/ci-release.py tag "$ARTIFACT")"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.zip --clobber
+            action="更新"
+          else
+            gh release create "$tag" dist/*.zip \
+              --title "${ARTIFACT} 离线文档" \
+              --notes "每个 CI 固定一个 Release，附件名中的版本对应上游 ref。最近补发来自 run #${RUN_ID}：https://github.com/${GH_REPO}/actions/runs/${RUN_ID}"
+            action="创建"
+          fi
+          {
+            echo "### 已${action} Release"
+            echo ''
+            echo "- tag: \`${tag}\`"
+            echo "- artifact: \`${ARTIFACT}\`（来自 run #${RUN_ID}）"
+            echo "- 附件: $(ls dist/*.zip | xargs -n1 basename | tr '\n' ' ')"
+          } >> "$GITHUB_STEP_SUMMARY"

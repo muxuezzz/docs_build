@@ -37,9 +37,9 @@ on:
         type: string
         default: main
       ref_astral:
-        description: astral 三个仓库的默认 ref（下面留空的项都用它）
+        description: astral 三个仓库的统一 ref（留空 = 各自取最新发行版 tag）
         type: string
-        default: main
+        default: ''
       ref_ruff:
         description: ruff 专用 ref（留空 = 用 ref_astral）
         type: string
@@ -61,9 +61,9 @@ on:
         type: string
         default: main
       ref_vllm_omni:
-        description: vllm-omni 上游 ref
+        description: vllm-omni 上游 ref（留空 = 最新稳定发行版 tag）
         type: string
-        default: main
+        default: ''
       publish_release:
         description: 构建完成后发布到 GitHub Release
         type: boolean

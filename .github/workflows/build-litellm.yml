@@ -46,8 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-litellm-${{ inputs.ref }}-${{ inputs.lang }}
-  cancel-in-progress: true
+  group: offline-litellm
+  cancel-in-progress: false
 
 env:
   PROJECT: litellm-docs
@@ -105,16 +105,26 @@ jobs:
         run: python3 build-tools/scripts/audit-offline.py "out/${{ env.PROJECT }}" | head -40
 
       - name: 打包为 zip
+        id: pack
+        env:
+          REF: ${{ inputs.ref }}
         run: |
+          set -euo pipefail
+          # litellm-docs 上游没有 tag / release，分支构建用短 SHA 区分版本；显式填 tag 时直接用 tag 名
+          version="$(python3 build-tools/scripts/ci-release.py version "$REF")"
+          if [ "$version" = main ] || [ "$version" = master ]; then
+            version="${version}-$(git -C src rev-parse --short=12 HEAD)"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p dist
-          (cd "out/${{ env.PROJECT }}" && zip -qr "$GITHUB_WORKSPACE/dist/litellm-docs-${{ inputs.lang }}.zip" .)
+          (cd "out/${{ env.PROJECT }}" && zip -qr "$GITHUB_WORKSPACE/dist/litellm-docs-${{ inputs.lang }}-${version}.zip" .)
           ls -lh dist/
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: litellm-docs-${{ inputs.lang }}
-          path: dist/litellm-docs-${{ inputs.lang }}.zip
+          path: dist/*.zip
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
@@ -130,12 +140,14 @@ jobs:
           compression-level: 0
 
       - name: 写入构建摘要
+        env:
+          VERSION: ${{ steps.pack.outputs.version }}
         run: |
           {
             echo "### LiteLLM 离线文档（${{ inputs.lang }}）"
             echo ''
-            echo "- 上游 ref: \`${{ inputs.ref }}\`"
-            echo "- 产物: \`litellm-docs-${{ inputs.lang }}.zip\` ($(du -h "dist/litellm-docs-${{ inputs.lang }}.zip" | cut -f1))"
+            echo "- 上游 ref: \`${{ inputs.ref }}\`（版本 \`${VERSION}\`）"
+            echo "- 产物: \`litellm-docs-${{ inputs.lang }}-${VERSION}.zip\` ($(du -h "dist/litellm-docs-${{ inputs.lang }}-${VERSION}.zip" | cut -f1))"
             if [ "${{ inputs.lang }}" = zh ]; then
               report="out/${{ env.PROJECT }}-zh-report.json"
               echo "- 汉化词库: $(jq -r .dictionary_entries "$report") 条，命中 $(jq -r .hits "$report") 处，未命中唯一文案 $(jq -r .misses_unique "$report") 条（top_misses 见 litellm-docs-zh-report 产物）"
@@ -157,13 +169,20 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: 创建 Release
+      - name: 创建或更新固定 Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="litellm-offline-$(date -u +%Y%m%d)-${{ github.run_number }}"
-          gh release create "$tag" dist/*.zip \
-            --title "LiteLLM 离线文档 $tag" \
-            --notes "手动触发的离线文档构建。上游 ref: \`${{ inputs.ref }}\`，语言: ${{ inputs.lang }}。触发人: @${{ github.actor }}"
-          echo "已发布: $tag" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          tag="litellm-offline"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.zip --clobber
+            action="更新"
+          else
+            gh release create "$tag" dist/*.zip \
+              --title "LiteLLM 离线文档" \
+              --notes "每个 CI 固定一个 Release，附件名中的版本对应上游 ref。最近上游 ref: \`${{ inputs.ref }}\`。"
+            action="创建"
+          fi
+          echo "已${action}: $tag（附件: $(ls dist/*.zip | xargs -n1 basename | tr '\n' ' ')）" >> "$GITHUB_STEP_SUMMARY"

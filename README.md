@@ -65,6 +65,8 @@ vllm-omni 150 分钟，其余 60–120 分钟。实测某个站点明显超过 1
 | `scripts/offline-config.py` | 按锚点改写上游 `mkdocs.yml`（替代该文件上的补丁，见下） |
 | `scripts/offline-source.py` | 按锚点改写 vllm-ascend 的 `main.html` / `index.md` / `rtd_build.sh`（替代这三处的补丁，见下） |
 | `scripts/build-*.sh` | 真正的构建命令，CI 与本地共用 |
+| `scripts/ci-release.py` | CI 固定 Release 映射、上游版本探测、`versions.json` 状态记录（见下节） |
+| `versions.json` | 定时 CI 记录的上次已构建版本 / 发布分支 commit / stars 数据摘要 |
 | `scripts/localize-litellm-zh.py` | 把 litellm-zh 的词库套到 LiteLLM 文档站产物上（见下节） |
 
 补丁内容：
@@ -170,9 +172,9 @@ mkdocs-material 的仓库按钮带 `data-md-component="source"` 时，`bundle.js
 ```bash
 gh workflow run "离线文档 · vLLM Ascend" -f lang=zh -f ref=main
 gh workflow run "离线文档 · vLLM Recipes" -f site=all -f ref=main
-gh workflow run "离线文档 · Astral (ruff / uv / ty)" -f project=all -f ref=main
-# 只把 uv 固定在某个 tag，ruff/ty 仍跟 main：
-gh workflow run "离线文档 · Astral (ruff / uv / ty)" -f project=all -f uv_ref=0.9.0
+gh workflow run "离线文档 · Astral (ruff / uv / ty)" -f project=all
+# 只把 uv 固定在某个 tag，ruff/ty 仍各自跟最新发行版：
+gh workflow run "离线文档 · Astral (ruff / uv / ty)" -f project=all -f uv_ref=0.14.0
 gh workflow run "离线文档 · Pi 中文文档" -f ref=master
 gh run watch
 ```
@@ -202,14 +204,14 @@ gh run watch
 | 参数 | 说明 |
 | --- | --- |
 | `project` | `ruff` / `uv` / `ty` / `all`，每个项目一个并行 job |
-| `ref` | 三个仓库的**默认** ref，默认 `main`；下面三项留空时都用它 |
-| `ruff_ref` | ruff 专用 ref，可填 tag / commit（如 `0.14.0`）；留空 = 用 `ref` |
-| `uv_ref` | uv 专用 ref（如 `0.9.0` 而非 `main`）；留空 = 用 `ref` |
-| `ty_ref` | ty 专用 ref；留空 = 用 `ref` |
+| `ref` | 三个仓库的统一 ref，留空（默认）时各自取上游最新稳定发行版 tag；填了就覆盖三项 |
+| `ruff_ref` | ruff 专用 ref，可填 tag / commit（如 `0.17.8`）；留空 = 用 `ref` 或 ruff 最新发行版 |
+| `uv_ref` | uv 专用 ref（如 `0.14.0`）；留空 = 用 `ref` 或 uv 最新发行版 |
+| `ty_ref` | ty 专用 ref；留空 = 用 `ref` 或 ty 最新发行版 |
 | `publish_release` | 同上 |
 
-> 三个仓库发版节奏不一样，想固定某个仓库的版本只填它自己的那一项即可，
-> 例如 `project=all` + `uv_ref=0.9.0` 会构建 `ruff@main` / `uv@0.9.0` / `ty@main`。
+> 三个仓库发版节奏不一样，默认各取最新发行版；想固定某个仓库只填它自己的那一项即可，
+> 例如 `project=all` + `uv_ref=0.14.0` 会构建 `ruff@<最新>` / `uv@0.14.0` / `ty@<最新>`。
 > plan job 先在日志里打印解析出的矩阵（`构建矩阵: [...]`），矩阵里的 ref 就是
 > 每个 job 实际 checkout 的 ref，也直接写进 job 名和构建摘要。
 >
@@ -236,7 +238,7 @@ gh run watch
 
 | 参数 | 说明 |
 | --- | --- |
-| `ref` | 默认 `main` |
+| `ref` | 留空（默认）= 上游最新稳定发行版 tag；也可手填分支 / tag / commit |
 | `site_url` | 写入 canonical / sitemap，通过 `OFFLINE_SITE_URL` 传给 mkdocs |
 | `publish_release` | 同上 |
 
@@ -291,6 +293,39 @@ gh run watch
 都不需要在目标机器上装 Node/Python 运行时。
 
 Artifacts 默认保留 30 天；要长期留存就勾 `publish_release`，或把 retention 改大。
+
+### 固定 Release 与每工作日自动检查
+
+每个构建 CI 只占一个固定 Release，不再每次运行新建带日期的 Release：
+
+| 工作流 | 固定 Release tag | 附件名示例 |
+| --- | --- | --- |
+| vLLM Ascend | `vllm-ascend-offline` | `vllm-ascend-docs-zh-v0.35.0rc.zip` |
+| vLLM Recipes | `recipes-offline` | `recipes-mkdocs-offline-main.zip` |
+| Astral | `astral-offline` | `uv-offline-0.14.0.zip` |
+| Pi 中文文档 | `pi-docs-offline` | `pi-docs-offline-v1.11.0.zip` |
+| LiteLLM | `litellm-offline` | `litellm-docs-zh-main-d078e4985805.zip` |
+| vLLM-Omni | `vllm-omni-offline` | `vllm-omni-offline-v0.34.0.zip` |
+
+Astral 与 vLLM-Omni 默认取上游最新稳定发行版 tag（手填 `ref` 可覆盖）；
+`BerriAI/litellm-docs` 上游没有 tag / release，分支构建时版本片段为 `main-<短SHA>`，
+手填 tag 时直接用 tag 名。版本片段由 `scripts/ci-release.py version` 规范化而来
+（去掉 `releases/` 前缀、`/` 换 `-`）。同名附件用 `--clobber` 覆盖，
+不同版本共存于同一个 Release，按文件名区分。
+`publish-artifact.yml` 补发旧产物时也按 artifact 映射到对应固定 Release，不再新建带日期的 tag。
+
+仅以下三个工作流在**北京时间每个工作日 09:00**（`cron: '0 1 * * 1-5'`）自动检查，只有上游有更新才构建并发布；
+其余工作流（astral / omni / litellm / recipes / build-all）均为手动触发，无定时任务：
+
+| 工作流 | 「新版本」信号（因项目制宜） |
+| --- | --- |
+| vLLM Ascend | `vllm-project/vllm-ascend` 最新的 `releases/*` 分支（如 `releases/v0.35.0rc`），按版本号取最大；分支名或 HEAD commit 变化即触发，构建该分支 |
+| Pi 中文文档 | `Q-Peppa/Q-Peppa.github.io` 的 `master`：从 `docs/news.md` 解析最新 `## vX.Y.Z` 发布记录，同时比对 `master` HEAD commit；变化时构建 `master` |
+| Stars | `muxuezzz-stars.csv` 的内容 SHA256；与 `versions.json` 及 `stars-latest` 现有附件比对，变化时更新 `stars-latest`（手动触发强制更新） |
+
+判定同时看 `versions.json` 和固定 Release 的附件名：两边都最新才跳过，任一缺失就补构建。
+发布成功后由 CI 提交 `versions.json`；推送失败（如分支保护）只发 warning，下次检查仍以固定 Release 附件兜底。
+GitHub Actions 定时触发在高峰期可能延迟几分钟。
 
 ## LiteLLM 文档的汉化层
 
