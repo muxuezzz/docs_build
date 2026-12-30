@@ -1,6 +1,6 @@
 name: 每工作日导出 GitHub Stars 并更新 Release
 
-# 北京时间每个工作日 09:00（UTC 01:00）抓取 muxuezzz 的 star：
+# 北京时间每个工作日 09:07（UTC 01:07，错开整点高峰）抓取 muxuezzz 的 star：
 #   导出 CSV 后与 versions.json 及 stars-latest Release 里的现有附件比对内容摘要，
 #   有变化才生成 XLSX 并更新同一个 Release；无变化直接跳过。
 #   手动触发时强制更新；CSV / XLSX 均不提交进仓库。
@@ -8,7 +8,7 @@ name: 每工作日导出 GitHub Stars 并更新 Release
 # 每个 CSV 同时生成同名 XLSX，列宽按内容自适应、超长自动换行。
 on:
   schedule:
-    - cron: '0 1 * * 1-5'
+    - cron: '7 1 * * 1-5'
   workflow_dispatch:
 
 permissions:

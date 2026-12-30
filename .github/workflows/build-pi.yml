@@ -1,12 +1,12 @@
 name: 离线文档 · Pi 中文文档
 
 # rspress 站点，本身已是中文且无外部资源依赖，直接构建即可。
-# 定时触发：北京时间每个工作日 09:00（UTC 01:00），读取上游 master 的 docs/news.md
+# 定时触发：北京时间每个工作日 09:07（UTC 01:07，错开整点高峰），读取上游 master 的 docs/news.md
 #           最新 vX.Y.Z 发布记录与 master HEAD；版本或提交有更新才构建，否则跳过。
 # 产物发布到固定 Release pi-docs-offline，附件名带版本（如 pi-docs-offline-v1.11.0.zip）。
 on:
   schedule:
-    - cron: '0 1 * * 1-5'
+    - cron: '7 1 * * 1-5'
   workflow_dispatch:
     inputs:
       ref:

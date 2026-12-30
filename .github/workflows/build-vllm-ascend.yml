@@ -1,14 +1,14 @@
 name: 离线文档 · vLLM Ascend
 
 # 手动触发：仓库页面 → Actions → 左侧「离线文档 · vLLM Ascend」→ Run workflow
-# 定时触发：北京时间每个工作日 09:00（UTC 01:00），探测上游最新 releases/* 分支；
+# 定时触发：北京时间每个工作日 09:07（UTC 01:07，错开整点高峰），探测上游最新 releases/* 分支；
 #           版本或分支 HEAD 有更新才构建，否则跳过。
 # 产物：workflow 页面底部 Artifacts（vllm-ascend-docs-zh / -en，均为 zip）
 #       定时运行或勾选 publish_release 时，汇总发布到固定 Release vllm-ascend-offline，
 #       附件名带上游版本（如 vllm-ascend-docs-zh-v0.35.0rc.zip），同版本覆盖。
 on:
   schedule:
-    - cron: '0 1 * * 1-5'
+    - cron: '7 1 * * 1-5'
   workflow_dispatch:
     inputs:
       lang:
