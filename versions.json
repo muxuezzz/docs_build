@@ -1,8 +1,8 @@
 {
   "stars": {
-    "count": 1077,
-    "updated_at": "2026-12-29T14:21:35Z",
-    "version": "2de3ce4ebea27bb59c8bdcbc3a4e3a131906fcaa9ba2a049b801634c780f3a7a"
+    "count": 1088,
+    "updated_at": "2026-12-30T04:19:33Z",
+    "version": "3caa8c08826b163adc9aae07e1c963a317ce8a1afb8e2bf96984ab5a355b78bf"
   },
   "vllm-ascend": {
     "ref": "releases/v0.35.0rc",
