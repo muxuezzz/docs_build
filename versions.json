@@ -5,8 +5,9 @@
     "version": "3caa8c08826b163adc9aae07e1c963a317ce8a1afb8e2bf96984ab5a355b78bf"
   },
   "vllm-ascend": {
-    "ref": "releases/v0.35.0rc",
-    "updated_at": "2026-12-29T08:13:12Z",
-    "version": "v0.35.0rc"
+    "commit": "1fc0e3e3d793",
+    "ref": "releases/v0.36.0rc",
+    "updated_at": "2026-12-31T07:49:54Z",
+    "version": "v0.36.0rc"
   }
 }
