@@ -1,4 +1,10 @@
 {
+  "pi-docs": {
+    "commit": "007ab05790ef",
+    "ref": "master",
+    "updated_at": "2026-12-31T07:54:53Z",
+    "version": "v1.12.0"
+  },
   "stars": {
     "count": 1090,
     "updated_at": "2026-12-31T07:51:48Z",
