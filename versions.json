@@ -1,8 +1,8 @@
 {
   "stars": {
-    "count": 1088,
-    "updated_at": "2026-12-30T04:19:33Z",
-    "version": "3caa8c08826b163adc9aae07e1c963a317ce8a1afb8e2bf96984ab5a355b78bf"
+    "count": 1090,
+    "updated_at": "2026-12-31T07:51:48Z",
+    "version": "1345e9dbec0b7e53118175da05a8d33e50ccb50a8eb737eaa56ed5f642db4216"
   },
   "vllm-ascend": {
     "commit": "1fc0e3e3d793",
