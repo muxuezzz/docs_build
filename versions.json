@@ -11,9 +11,9 @@
     "version": "1345e9dbec0b7e53118175da05a8d33e50ccb50a8eb737eaa56ed5f642db4216"
   },
   "vllm-ascend": {
-    "commit": "1fc0e3e3d793",
+    "commit": "c3df31ccacaf",
     "ref": "releases/v0.36.0rc",
-    "updated_at": "2026-12-31T07:49:54Z",
+    "updated_at": "2027-01-01T07:59:59Z",
     "version": "v0.36.0rc"
   }
 }
